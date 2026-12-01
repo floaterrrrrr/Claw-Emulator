@@ -95,6 +95,8 @@ public:
         accurate_mul = accurate_mul_;
     }
 
+    virtual void SetAsyncShaders([[maybe_unused]] bool enabled) {}
+
 protected:
     bool accurate_mul = false;
 

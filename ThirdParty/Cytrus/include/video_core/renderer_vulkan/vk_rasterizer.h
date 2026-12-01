@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -49,10 +51,6 @@ public:
     ~RasterizerVulkan() override;
 
     void TickFrame();
-    void BeginBlockingPipelineLoad() { pipeline_cache.BeginBlockingLoad(); }
-    void PumpBackgroundPipelines(bool presentation_completed) {
-        pipeline_cache.PumpBackgroundPipelines(presentation_completed);
-    }
     void WaitShaderResources() { pipeline_cache.WaitShaderResources(); }
     void LoadDefaultDiskResources(const std::atomic_bool& stop_loading,
                                   const VideoCore::DiskResourceLoadCallback& callback) override;
@@ -79,6 +77,7 @@ public:
     void SwitchDiskResources(u64 title_id) override;
     void SaveBackgroundDiskResources(std::function<void()> completion) override;
     void WaitBackgroundDiskResources() override;
+    void SetAsyncShaders(bool enabled) override;
 
 private:
     /// Syncs pipeline state from PICA registers
@@ -156,7 +155,7 @@ private:
     u32 uniform_size_aligned_vs_pica;
     u32 uniform_size_aligned_vs;
     u32 uniform_size_aligned_fs;
-    bool async_shaders{false};
+    std::atomic<bool> async_shaders{false};
 };
 
 } // namespace Vulkan

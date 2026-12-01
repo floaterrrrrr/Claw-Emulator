@@ -5,13 +5,10 @@
 #include "SessionCleanup.hpp"
 #include "SpatialUpscaleConfig.hpp"
 #include "MobileTransitionCache.hpp"
-#include "MobilePresentation.hpp"
 #include "PerformanceWindow.hpp"
 #include "FrameworkProbe.hpp"
 #include "MetalFXSpatial.hpp"
 #include "RestorePresentation.hpp"
-#include "ThreeDSPerformance.hpp"
-#include "PicaTevUbershader.hpp"
 #include "audio_core/coreaudio_sink.h"
 #include "configuration.h"
 #include "emu_window_vk.h"
@@ -102,6 +99,8 @@ std::string sessionSysdata, sessionStates;
 bool initialized = false;
 bool sessionLoaded = false;
 bool inputsInitialized = false;
+std::atomic<bool> requestedDisableRightEyeRender{false};
+std::atomic<bool> requestedAsyncShaderCompilation{true};
 std::mutex inputMutex;
 std::string launchStagePath;
 
@@ -177,11 +176,7 @@ void ProbeBundledFFmpeg(const std::string& dataRoot) {
     }
 }
 
-void applyProfile(int resolution, int clock, [[maybe_unused]] bool asyncShaders) {
-    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-    const bool anisotropy = [defaults objectForKey:@"threeDSAnisotropicFiltering"]
-        ? [defaults boolForKey:@"threeDSAnisotropicFiltering"] : Claw::DefaultThreeDSAnisotropy;
-    Claw::three_ds_anisotropy_enabled.store(anisotropy, std::memory_order_relaxed);
+void applyProfile(int resolution, int clock, bool asyncShaders) {
     auto& v = Settings::values;
     v.use_cpu_jit.SetValue(false);
     v.use_fastinterp.SetValue(true);
@@ -197,11 +192,13 @@ void applyProfile(int resolution, int clock, [[maybe_unused]] bool asyncShaders)
     v.filter_mode.SetValue(false);
     v.render_3d.SetValue(Settings::StereoRenderOption::Off);
     v.factor_3d.SetValue(0);
+    v.disable_right_eye_render.SetValue(requestedDisableRightEyeRender.load(std::memory_order_relaxed));
     v.texture_filter.SetValue(Settings::TextureFilter::NoFilter);
     v.use_hw_shader.SetValue(true);
     v.use_disk_shader_cache.SetValue(true);
     v.use_skip_duplicate_frames.SetValue(true);
-    v.async_shader_compilation.SetValue(true);
+    requestedAsyncShaderCompilation.store(asyncShaders, std::memory_order_relaxed);
+    v.async_shader_compilation.SetValue(asyncShaders);
     v.async_presentation.SetValue(false);
     v.use_vsync.SetValue(false);
     v.shaders_accurate_mul.SetValue(true);
@@ -441,22 +438,14 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         ownedBottomLayer = (__bridge CAMetalLayer*)bottomLayer;
         Claw::ConfigureSpatialUpscale(upscaleInput);
         if (const auto config = Claw::GetSpatialUpscaleConfig()) {
-            if (!Claw::SupportsSpatialScaler(ownedTopLayer.device))
+            if (!Claw::SupportsSpatialScaler(ownedTopLayer.device) ||
+                !Claw::SupportsSpatialScaler(ownedBottomLayer.device))
                 config->Fail("MetalFX unsupported by display device");
         }
         const bool requestedUpscale = upscaleInput == 2 || upscaleInput == 3;
         const int internalScale = requestedUpscale
             ? (Claw::SpatialUpscaleInputScale() ? 2 : 4) : resolution;
         applyProfile(internalScale, cpuClock, asyncShaders);
-        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-        Claw::pica_tev_ubershader_enabled.store(
-            ![defaults objectForKey:@"threeDSReduceShaderStutter"] ||
-                [defaults boolForKey:@"threeDSReduceShaderStutter"],
-            std::memory_order_relaxed);
-        const bool thermal_protection = ![defaults objectForKey:@"threeDSThermalProtection"] ||
-            [defaults boolForKey:@"threeDSThermalProtection"];
-        Claw::mobile_oled_vivid.store([defaults boolForKey:@"threeDSOLEDVivid"],
-                                     std::memory_order_relaxed);
         // Preserve the requested internal scale through both display surfaces.
         const int scale = requestedUpscale ? 4 : Claw3DSPresentationScale(resolution);
         Claw::mobile_base_presentation_scale.store(scale);
@@ -500,13 +489,10 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         gate.begin();
         gate.pause(true);
         AudioCore::SetCoreAudioPaused(true);
-        Claw::mobile_requested_thermal_state.store(
-            static_cast<int>(NSProcessInfo.processInfo.thermalState), std::memory_order_relaxed);
         active.store(true);
-        emulationThread = std::thread([thermal_protection] {
+        emulationThread = std::thread([preferred_resolution = Settings::values.resolution_factor.GetValue()] {
             @autoreleasepool {
-                // Highest interactive scheduling hint; iOS retains core placement.
-                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+                pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
                 auto& system = Core::System::GetInstance();
                 auto lastSample = std::chrono::steady_clock::now();
                 bool wasPaused = true;
@@ -517,12 +503,25 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                 try {
                     while (gate.waitForWork() != SessionGate::Wake::Stopped) {
                         const bool paused = gate.isPaused();
+                        auto& settings = Settings::values;
+                        const bool disableRightEye =
+                            requestedDisableRightEyeRender.load(std::memory_order_relaxed);
+                        if (settings.disable_right_eye_render.GetValue() != disableRightEye) {
+                            settings.disable_right_eye_render.SetValue(disableRightEye);
+                        }
+                        const bool asyncCompilation =
+                            requestedAsyncShaderCompilation.load(std::memory_order_relaxed);
+                        if (settings.async_shader_compilation.GetValue() != asyncCompilation) {
+                            settings.async_shader_compilation.SetValue(asyncCompilation);
+                        }
                         if (pipelineSavePending) {
                             system.GPU().Renderer().Rasterizer()->WaitBackgroundDiskResources();
                             pipelineSavePending = false;
                         }
                         controls.process(system, paused);
+                        // Continue can replace the renderer. Apply the live setting to the current one.
                         auto* rasterizer = system.GPU().Renderer().Rasterizer();
+                        rasterizer->SetAsyncShaders(asyncCompilation);
                         if (paused && pipelineCacheSaveRequested.exchange(false)) {
                             rasterizer->SaveBackgroundDiskResources(FinishPipelineCacheBackgroundTask);
                             pipelineSavePending = true;
@@ -535,10 +534,18 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                         const int requested_heat = Claw::mobile_requested_thermal_state.load(std::memory_order_relaxed);
                         const int previous_heat = Claw::mobile_applied_thermal_state.load(std::memory_order_relaxed);
                         if (requested_heat >= 2 || previous_heat >= 2) {
-                            const int applied_heat = thermal.Observe(
-                                requested_heat, std::chrono::steady_clock::now(), thermal_protection);
+                            const int applied_heat = thermal.Observe(requested_heat, std::chrono::steady_clock::now());
                             if (applied_heat != previous_heat)
                                 Claw::mobile_applied_thermal_state.store(applied_heat, std::memory_order_relaxed);
+                            int restored_scale = preferred_resolution;
+                            if (applied_heat == 0) {
+                                if (const auto config = Claw::GetSpatialUpscaleConfig(); config && config->failed.load())
+                                    restored_scale = 4;
+                            }
+                            const int target_scale = Claw::ThermalRenderScale(restored_scale,
+                                Claw::mobile_base_presentation_scale.load(), applied_heat);
+                            if (Settings::values.resolution_factor.GetValue() != target_scale)
+                                Settings::values.resolution_factor.SetValue(target_scale);
                         }
                         if (paused) { wasPaused = true; continue; }
                         if (wasPaused) {
@@ -682,6 +689,14 @@ void Claw3DSRequestPipelineCacheSave() {
 }
 void Claw3DSSetVolume(float volume) {
     AudioCore::SetCoreAudioVolume(volume);
+}
+void Claw3DSSetDisableRightEyeRender(bool enabled) {
+    requestedDisableRightEyeRender.store(enabled, std::memory_order_relaxed);
+    gate.notifyWork();
+}
+void Claw3DSSetAsyncShaderCompilation(bool enabled) {
+    requestedAsyncShaderCompilation.store(enabled, std::memory_order_relaxed);
+    gate.notifyWork();
 }
 void Claw3DSMemoryPressure() {
     Claw::ReleaseTransitionCache();

@@ -23,6 +23,7 @@ public:
     }
 
 private:
+    void ResetState();
     bool enabled = true;
     // Enabled by ReportEndFrame() once the user setting has been read.
     bool enable_for_frame = false;

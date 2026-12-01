@@ -198,6 +198,7 @@ struct ConsolePill<Value: Hashable>: View {
     let title: String
     let value: Value
     @Binding var selection: Value
+    let fillsWidth: Bool
     @Environment(\.clawAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var selected: Bool { value == selection }
@@ -205,8 +206,10 @@ struct ConsolePill<Value: Hashable>: View {
         Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { selection = value }
         } label: {
-            Text(title).font(.caption.weight(.semibold)).lineLimit(1)
-                .padding(.horizontal, 17).frame(height: 32)
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 13)
+                .frame(minWidth: fillsWidth ? 0 : nil, maxWidth: fillsWidth ? .infinity : nil)
+                .frame(height: 32)
                 .background(selected ? accent.clawSelectionFill : .clear, in: Capsule())
                 .consoleGlass(tint: selected ? accent : nil)
                 .foregroundStyle(selected ? Color.white : .primary)
@@ -218,14 +221,27 @@ struct ConsoleSegments<Value: Hashable>: View {
     let values: [Value]
     @Binding var selection: Value
     let title: (Value) -> String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var usesEqualWidths: Bool { values.count == 2 && !typeSize.isAccessibilitySize }
+
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(values, id: \.self) { value in
-                    ConsolePill(title: title(value), value: value, selection: $selection)
-                }
-            }.padding(.vertical, 5).padding(.horizontal, 2)
-        }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
+        if usesEqualWidths {
+            pills
+        } else {
+            ScrollView(.horizontal) {
+                pills
+            }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var pills: some View {
+        HStack(spacing: 8) {
+            ForEach(values, id: \.self) { value in
+                ConsolePill(title: title(value), value: value, selection: $selection,
+                            fillsWidth: usesEqualWidths)
+            }
+        }.padding(.vertical, 5).padding(.horizontal, 2)
     }
 }
 

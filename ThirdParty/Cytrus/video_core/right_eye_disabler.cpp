@@ -54,20 +54,31 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
         display_tranfer_happened = true;
     return true;
 }
+void RightEyeDisabler::ResetState() {
+    top_screen_drawn = false;
+    top_screen_transfered = false;
+    top_screen_blocked = false;
+    cmd_queue_trigger_happened = false;
+    cmd_trigger_blocked = false;
+    display_tranfer_happened = false;
+    report_end_frame_pending = false;
+    top_screen_buf = 0;
+}
 void RightEyeDisabler::ReportEndFrame() {
     if (!enabled)
         return;
 
-    enable_for_frame = Settings::values.disable_right_eye_render.GetValue();
+    enable_for_frame =
+        Settings::values.disable_right_eye_render.GetValue() &&
+        Settings::values.render_3d.GetValue() == Settings::StereoRenderOption::Off;
+
+    if (!enable_for_frame) {
+        ResetState();
+        return;
+    }
 
     if (display_tranfer_happened) {
-        top_screen_drawn = false;
-        top_screen_transfered = false;
-        top_screen_blocked = false;
-        cmd_queue_trigger_happened = false;
-        cmd_trigger_blocked = false;
-        display_tranfer_happened = false;
-        top_screen_buf = 0;
+        ResetState();
     } else {
         report_end_frame_pending = true;
     }

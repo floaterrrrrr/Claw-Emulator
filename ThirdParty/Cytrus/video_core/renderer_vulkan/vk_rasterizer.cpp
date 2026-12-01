@@ -475,7 +475,8 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
         SetupIndexArray();
     }
 
-    const bool wait_built = !async_shaders || regs.pipeline.num_vertices <= 6;
+    const bool wait_built =
+        !async_shaders.load(std::memory_order_relaxed) || regs.pipeline.num_vertices <= 6;
     if (!pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
         return true;
     }
@@ -1069,6 +1070,10 @@ void RasterizerVulkan::SaveBackgroundDiskResources(std::function<void()> complet
 
 void RasterizerVulkan::WaitBackgroundDiskResources() {
     pipeline_cache.WaitBackgroundCache();
+}
+
+void RasterizerVulkan::SetAsyncShaders(bool enabled) {
+    async_shaders.store(enabled, std::memory_order_relaxed);
 }
 
 } // namespace Vulkan

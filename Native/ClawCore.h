@@ -29,6 +29,8 @@ void Claw3DSSetFastForward(bool enabled);
 // 1/2/4x targets; 4x intentionally mutes game audio.
 void Claw3DSSetSpeed(int multiplier);
 void Claw3DSSetVolume(float volume);
+void Claw3DSSetDisableRightEyeRender(bool enabled);
+void Claw3DSSetAsyncShaderCompilation(bool enabled);
 void Claw3DSMemoryPressure(void);
 // UIKit publishes 0 nominal / 1 fair / 2 serious / 3 critical. No settings
 // mutation or GPU wait occurs here; the owner applies it at a safe boundary.

@@ -10,7 +10,7 @@
   "bundle_id": "com.example.claw",
   "team_id": null,
   "sku": "claw-ios",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "build": "103",
   "platform": "iOS",
   "minimum_os": "17.0",

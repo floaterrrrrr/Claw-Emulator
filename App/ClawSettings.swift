@@ -70,10 +70,6 @@ private struct DeviceProfileSummary: Sendable {
 
 struct ClawSettings: View {
     @AppStorage("proportionalBottomScreen") private var proportionalBottomScreen = false
-    @AppStorage("threeDSAnisotropicFiltering") private var anisotropicFiltering = true
-    @AppStorage("threeDSThermalProtection") private var thermalProtection = true
-    @AppStorage("threeDSOLEDVivid") private var oledVivid = false
-    @AppStorage("threeDSReduceShaderStutter") private var reduceShaderStutter = true
     var games: [Game] = []
     let exporting: Bool
     let onImportKeys: () -> Void
@@ -86,6 +82,8 @@ struct ClawSettings: View {
     @AppStorage("resolution") private var resolution = 2
     @AppStorage("metalFXInput") private var metalFX = 2
     @AppStorage("cpuClock") private var clock = 100
+    @AppStorage("disableRightEyeRender") private var disableRightEyeRender = false
+    @AppStorage("asyncShaderCompilation") private var asyncShaderCompilation = true
     @AppStorage("gameVolume") private var volume = 1.0
     @AppStorage("controllerSkin") private var skin = true
     @AppStorage("gameOrientation") private var orientation = GameplayOrientation.automatic.rawValue
@@ -213,20 +211,6 @@ struct ClawSettings: View {
                 LabeledContent("CPU", value: DeviceProfileSummary.current.cpu)
                 LabeledContent("Recommended", value: DeviceProfileSummary.current.rendering)
             }
-            ClawSettingsSection(title: "Texture clarity", footer: "Keeps textures clearer at an angle, up to 16× when supported. Applies to 3DS games on your next launch.") {
-                Toggle("Anisotropic filtering", isOn: $anisotropicFiltering)
-                    .accessibilityIdentifier("threeDSAnisotropicFiltering")
-            }
-            ClawSettingsSection(title: "Display quality", footer: "Thermal protection lowers display quality when your device gets hot. OLED vivid boosts color and contrast. Settings apply on your next 3DS game launch.") {
-                Toggle("Thermal protection", isOn: $thermalProtection)
-                    .accessibilityIdentifier("threeDSThermalProtection")
-                Divider()
-                Toggle("OLED vivid", isOn: $oledVivid)
-                    .accessibilityIdentifier("threeDSOLEDVivid")
-                Divider()
-                Toggle("Reduce shader stutter", isOn: $reduceShaderStutter)
-                    .accessibilityIdentifier("threeDSReduceShaderStutter")
-            }
             ClawSettingsSection(title: "Resolution", footer: automatic ? "Managed by your device profile." : "MetalFX uses a 2× input to produce a 4× image.") {
                 ConsoleSegments(values: Array(1...4), selection: Binding(get: {
                     automatic ? DeviceProfileSummary.current.resolution : resolution
@@ -244,13 +228,23 @@ struct ClawSettings: View {
                     $0 == 100 ? "100% · recommended" : "75% · experimental"
                 }.disabled(automatic)
             }
+            ClawSettingsSection(title: "3DS Performance", footer: "Skips unused 3D right-eye rendering for a major 3DS performance boost. Turn off if you see visual glitches or screen jitter.") {
+                Toggle("Disable Right Eye Rendering", isOn: $disableRightEyeRender)
+                    .onChange(of: disableRightEyeRender) { _, newValue in
+                        Claw3DSSetDisableRightEyeRender(newValue)
+                    }
+            }
+            ClawSettingsSection(title: "", footer: "Compiles new 3DS shaders in the background to reduce stutter. Some effects may briefly pop in on first sight.") {
+                Toggle("Async Shader Compilation", isOn: $asyncShaderCompilation)
+                    .onChange(of: asyncShaderCompilation) { _, newValue in
+                        Claw3DSSetAsyncShaderCompilation(newValue)
+                    }
+            }
             Button {
                 automatic = true; resolution = Int(Claw3DSDefaultResolution())
                 metalFX = Int(Claw3DSDefaultMetalFXInput()); clock = 100
-                anisotropicFiltering = true
-                thermalProtection = true
-                oledVivid = false
-                reduceShaderStutter = true
+                asyncShaderCompilation = true
+                disableRightEyeRender = false
             } label: {
                 Label("Restore recommended settings", systemImage: "arrow.counterclockwise")
                     .frame(maxWidth: .infinity)

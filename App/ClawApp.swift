@@ -35,6 +35,7 @@ struct LibraryView: View {
     @AppStorage("automaticGraphicsProfile") private var automatic = true
     @AppStorage("cpuClock") private var cpuClock = 100
     @AppStorage("metalFXInput") private var metalFX = 2
+    @AppStorage("asyncShaderCompilation") private var asyncShaderCompilation = true
     private let store = SaveStateStore(directory: DiskStore.coreDirectory.appendingPathComponent("save_states"))
     var body: some View {
         ZStack {
@@ -103,7 +104,7 @@ struct LibraryView: View {
         .fullScreenCover(item: $launch, onDismiss: { saveRevision += 1; Task { await refreshLatest() } }) { request in
             GameScreen(game: request.game,
                 resolution: automatic ? Int(Claw3DSDefaultResolution()) : resolution,
-                cpuClock: automatic ? 100 : cpuClock, asyncShaders: true,
+                cpuClock: automatic ? 100 : cpuClock, asyncShaders: asyncShaderCompilation,
                 upscaleInput: Claw3DSMetalFXSupported() ? (automatic ? Int(Claw3DSDefaultMetalFXInput()) : metalFX) : 0,
                 initialStateSlot: request.slot,
                 onLoaded: { title in

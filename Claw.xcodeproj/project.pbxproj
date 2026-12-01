@@ -2943,6 +2943,7 @@
 		25817425260FFD47185E4AA0 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"ThirdParty/Dependencies/Boost\"",
@@ -3009,6 +3010,7 @@
 		36C72DA67713D69F0CFBA877 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
 				CITRA_USE_DISCORD_PRESENCE = OFF;
@@ -3101,6 +3103,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0ED563E0B44E19C1FF7AF6D7 /* Signing.xcconfig */;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconOrange AppIconBlue AppIconGreen AppIconRed";
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -3142,6 +3145,7 @@
 		D20CB5349E95BFA7F81FA79F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"ThirdParty/Dependencies/Boost\"",
@@ -3209,6 +3213,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0ED563E0B44E19C1FF7AF6D7 /* Signing.xcconfig */;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconOrange AppIconBlue AppIconGreen AppIconRed";
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -3250,6 +3255,7 @@
 		EA40035A08AE9E8DD9D97144 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				MARKETING_VERSION = 1.0.2;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
 				CITRA_USE_DISCORD_PRESENCE = OFF;

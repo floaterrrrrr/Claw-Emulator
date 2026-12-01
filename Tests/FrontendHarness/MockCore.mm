@@ -64,6 +64,8 @@ void Claw3DSPause(bool value) { paused = value; Record(value ? "pause" : "resume
 void Claw3DSSetFastForward(bool value) { Claw3DSSetSpeed(value ? 2 : 1); }
 void Claw3DSSetSpeed(int value) { speed = value; Record("speed"); }
 void Claw3DSSetVolume(float value) { volume = value; Record("volume"); }
+void Claw3DSSetDisableRightEyeRender(bool) {}
+void Claw3DSSetAsyncShaderCompilation(bool) {}
 void Claw3DSMemoryPressure() {}
 uint64_t Claw3DSCurrentTitle() { return selectedTitle.load(); }
 bool Claw3DSRestoreDisplayReady() { return running.load() && !paused.load(); }
