@@ -110,7 +110,15 @@ extension View {
         consolePanel()
     }
 }
-struct ClawPrimaryButton: ButtonStyle {
+struct ClawPrimaryButton: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(ClawPrimaryFeedbackStyle())
+            .consoleFocusTarget { configuration.trigger() }
+    }
+}
+
+private struct ClawPrimaryFeedbackStyle: ButtonStyle {
     @Environment(\.clawAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled

@@ -125,12 +125,12 @@ private enum FixtureFailure: Error { case audioUnavailable, activationTimedOut }
         let worker = DispatchQueue(label: "test.audio.release")
         let ui = AudioUIProbe()
         var request: AudioActivation? = AudioActivation()
-        weak var released = request
+        let isReleased = { [weak request] in request == nil }
         request?.request(on: worker, activate: {}, completion: { ui.complete($0) })
         request?.cancel()
         request = nil
         await flush(worker)
-        precondition(released == nil && ui.callbacks == 0)
+        precondition(isReleased() && ui.callbacks == 0)
         print("PASS: canceled activation does not retain its UI owner or deliver a stale callback")
     }
 
@@ -138,7 +138,7 @@ private enum FixtureFailure: Error { case audioUnavailable, activationTimedOut }
         let worker = DispatchQueue(label: "test.audio.blocked-release")
         let ui = AudioUIProbe(), probe = AudioProbe()
         var request: AudioActivation? = AudioActivation()
-        weak var released = request
+        let isReleased = { [weak request] in request == nil }
         request?.request(on: worker, activate: {
             probe.enter()
             if probe.release.wait(timeout: .now() + 5) != .success {
@@ -148,7 +148,7 @@ private enum FixtureFailure: Error { case audioUnavailable, activationTimedOut }
         await until { probe.started }
         request?.cancel()
         request = nil
-        let wasReleasedWhileBlocked = released == nil
+        let wasReleasedWhileBlocked = isReleased()
         probe.release.signal()
         await flush(worker)
         precondition(wasReleasedWhileBlocked, "Blocked activation retained its coordinator")

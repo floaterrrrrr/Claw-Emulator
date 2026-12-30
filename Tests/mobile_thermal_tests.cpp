@@ -56,6 +56,15 @@ int main() {
     assert(!gate.Due(now + 20ms, false, 30));
     assert(gate.Due(now + 34ms, false, 30));
     assert(gate.Due(now + 35ms, true, 30)); // Save screenshots still bypass.
-    ResetMobileThermal(); ConfigureSpatialUpscale(0);
+    mobile_base_presentation_scale.store(4);
+    mobile_requested_thermal_state.store(2);
+    mobile_applied_thermal_state.store(2);
+    assert(ThermalRenderScale(4, mobile_base_presentation_scale.load(), mobile_applied_thermal_state.load()) == 2);
+    ResetMobileThermal(); // New game after a hot session, without waiting for the old governor.
+    MobileThermalGovernor relaunched;
+    assert(!MobileThermallyLimited());
+    assert(ThermalRenderScale(4, mobile_base_presentation_scale.load(),
+                              relaunched.Observe(mobile_requested_thermal_state.load(), now)) == 4);
+    ConfigureSpatialUpscale(0);
     std::cout << "PASS: thermal curve, 30s cooling hysteresis, session-preserving MetalFX bypass/recovery, legacy 8MiB cache and 30Hz presentation gate\n";
 }

@@ -8,7 +8,7 @@
 
 // When an ALU instruction writes to PC (R15), treat as a branch
 #define ALU_DISPATCH() do { \
-    if (__builtin_expect(inst->rd == 15, 0)) { \
+    if (inst->rd == 15) [[unlikely]] { \
         u32 new_pc = state_.regs[15]; \
         state_.thumb_mode = new_pc & 1; \
         SET_PC(new_pc & ~1u); \

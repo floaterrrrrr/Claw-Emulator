@@ -17,6 +17,7 @@
 #include <atomic>
 #include <array>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <future>
 #include <map>
@@ -36,6 +37,19 @@ struct Configuration {
     int core{}; std::uint64_t title{};
     std::string rom, directory, library, revision;
 };
+struct AchievementsHooks {
+    void (*onFrame)() noexcept {};
+    void (*onIdle)() noexcept {};
+    void (*onReset)() noexcept {};
+    bool (*serializeProgress)(std::vector<std::uint8_t>& out) noexcept {};
+    bool (*deserializeProgress)(const std::uint8_t* data, std::size_t size) noexcept {};
+};
+struct MemorySnapshot {
+    std::vector<retro_memory_descriptor> descriptors;
+    void* systemRAM{}; std::size_t systemRAMSize{};
+    void* saveRAM{}; std::size_t saveRAMSize{};
+    void* videoRAM{}; std::size_t videoRAMSize{};
+};
 class Runtime final {
 public:
     explicit Runtime(Configuration config);
@@ -49,8 +63,15 @@ public:
     void analog(float x, float y) noexcept;
     void touch(float x, float y, bool down) noexcept; // native 256x192 coordinates
     bool state(int slot, bool restore);
+    // RetroAchievements Hardcore: one-way for the life of the session. Saving
+    // still works; every later restore request is rejected.
+    void blockStateLoading() noexcept { restoreBlocked.store(true); }
+    bool stateLoadingBlocked() const noexcept { return restoreBlocked.load(); }
     bool running() const noexcept { return alive.load(); }
     bool paused() const noexcept { return isPaused.load(); }
+    bool isMemoryReady() const noexcept { return memoryReady.load(std::memory_order_acquire); }
+    MemorySnapshot memorySnapshot() const;
+    static void setAchievementsHooks(AchievementsHooks hooks) noexcept;
     int speed() const noexcept { return multiplier.load(); }
     double sampleRate() const noexcept { return audioRate.load(); }
     double fps() const noexcept { return measuredFPS.load(); }
@@ -60,6 +81,7 @@ public:
     int stateStatus() const noexcept { return stateResult.load(); }
     std::string error() const;
     std::shared_ptr<const Frame> frame() const;
+    std::shared_ptr<const Frame> frameToPresent(std::uint64_t presented) const;
     std::shared_ptr<const Frame> waitForFrame(std::uint64_t after, const std::atomic_bool& cancelled) const;
     void wakeFrameWaiters() noexcept;
     AudioRing audio;
@@ -96,14 +118,17 @@ private:
     std::map<std::string, std::string> options;
     unsigned pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
     retro_frame_time_callback frameTime{};
-    std::atomic_bool alive{false}, isPaused{true}, stopping{false};
+    std::atomic_bool alive{false}, isPaused{true}, stopping{false}, memoryReady{false}, restoreBlocked{false};
+    mutable std::mutex memoryMapMutex;
+    std::vector<retro_memory_descriptor> memoryDescriptors;
+    std::shared_ptr<std::vector<std::uint8_t>> pendingRAProgress;
     std::atomic_int multiplier{1}, stateResult{0}, request{0};
     std::atomic_uint buttons{0}, analogButtons{0}, touchValue{0}, audioEpoch{0};
     std::atomic<double> audioRate{48000}, measuredFPS{0};
     std::atomic<double> nominalFPS{60};
     mutable std::mutex frameMutex, errorMutex;
     mutable std::condition_variable frameReady;
-    std::shared_ptr<Frame> latest;
+    std::shared_ptr<Frame> latest, beforeLatest;
     std::string lastError;
     std::thread worker;
     std::condition_variable wake;

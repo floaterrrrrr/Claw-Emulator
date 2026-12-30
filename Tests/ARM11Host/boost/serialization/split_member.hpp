@@ -1,0 +1,2 @@
+#pragma once
+#define BOOST_SERIALIZATION_SPLIT_MEMBER()

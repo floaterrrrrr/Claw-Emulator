@@ -113,6 +113,9 @@ private:
     /// Setup index array for AccelerateDrawBatch
     void SetupIndexArray();
 
+    /// Setup a triangle list index array for a triangle fan
+    void SetupFanIndexArray(bool is_indexed);
+
     /// Setup vertex array for AccelerateDrawBatch
     void SetupVertexArray();
 
@@ -142,6 +145,7 @@ private:
     std::array<bool, 16> enable_attributes{};
     std::array<vk::Buffer, 16> vertex_buffers;
     VertexArrayInfo vertex_info;
+    bool fan_as_list{}; ///< The current draw is a triangle fan drawn as a list
     PipelineInfo pipeline_info{};
 
     StreamBuffer stream_buffer;     ///< Vertex+Index buffer

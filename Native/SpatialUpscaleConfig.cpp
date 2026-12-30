@@ -8,11 +8,16 @@ namespace {
 std::shared_ptr<SpatialUpscaleConfig> current;
 std::mutex current_mutex;
 }
-void ConfigureSpatialUpscale(int input_scale) {
-    auto next = input_scale == 2 || input_scale == 3
+void ConfigureSpatialUpscale(int input_scale, std::shared_ptr<MetalPresentation> display) {
+    // Legacy fixed-ratio interop fixtures have no independent display surface.
+    auto next = display ? std::make_shared<SpatialUpscaleConfig>(input_scale)
+                        : input_scale == 2 || input_scale == 3
                     ? std::make_shared<SpatialUpscaleConfig>(2) : nullptr;
+    if (next) next->display = std::move(display);
     std::lock_guard lock{current_mutex};
-    current = std::move(next);
+    // Release the old Metal session after unlocking. A display tick only
+    // contends with the pointer swap, never GPU resource destruction.
+    current.swap(next);
 }
 void SpatialUpscaleConfig::Fail(std::string reason) {
     std::lock_guard lock{failure_mutex};

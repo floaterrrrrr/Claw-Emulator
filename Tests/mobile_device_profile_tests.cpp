@@ -23,7 +23,14 @@ int main() {
     assert(SelectMobileGraphicsProfile({true, 3 * GiB, 512 * MiB, 18, true}).resolution == 1);
     assert(SelectMobileGraphicsProfile({true, 8 * GiB, 512 * MiB, 0, true}).resolution == 2);
     assert(SelectMobileGraphicsProfile({true, 64 * GiB, 512 * MiB, 18, true, true}).resolution == 1);
-    assert(SelectMobileGraphicsProfile({}).resolution == 2);
+    assert(SelectMobileGraphicsProfile({}).resolution == 1);
+    static_assert(SelectMobileGraphicsProfile({true, 4 * GiB, 0, 16}).resolution == 1);
+    static_assert(SelectMobileGraphicsProfile({true, 6 * GiB, 0, 16}).resolution == 2);
+    static_assert(MaximumResolution({}) == 1);
+    static_assert(MaximumResolution({true, 3 * GiB, 0, 15}) == 1);
+    static_assert(MaximumResolution({true, 4 * GiB, 0, 15}) == 2);
+    static_assert(MaximumResolution({true, 6 * GiB, 0, 15}) == 3);
+    static_assert(MaximumResolution({true, 8 * GiB, 0, 16}) == 4);
     assert(SelectMobileMemoryProfile({false, 3 * GiB, 256 * MiB, 11}).cache_bytes == 8 * MiB);
     assert(SelectMobileMemoryProfile({false, 4 * GiB, 256 * MiB, 13}).cache_bytes == 12 * MiB);
     const auto a15 = SelectMobileMemoryProfile({false, 6 * GiB, 256 * MiB});

@@ -74,6 +74,12 @@ struct Game: Codable, Identifiable, Sendable, Equatable {
     var favorite: Bool? = nil
     var lastPlayed: Date? = nil
     var coverFile: String? = nil
+    // Locally auto-extracted cartridge icon or sidecar/online box art filename.
+    var autoCoverFile: String? = nil
+    // Cached internal cartridge title (SMDH / NDS banner) for accurate matching.
+    var embeddedTitle: String? = nil
+    // Dominant accent color (0xRRGGBB) sampled locally from artwork/icon.
+    var accentRGB: UInt32? = nil
     // Set when the player deliberately removes artwork so refreshIdentities
     // does not restore the embedded icon on the next launch.
     var coverRemoved: Bool? = nil

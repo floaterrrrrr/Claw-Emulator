@@ -9,6 +9,17 @@
 #include "video_core/renderer_base.h"
 
 namespace Claw {
+void SessionControls::prepareForRun(Core::System& system) {
+    // Continue applies its snapshot while paused and loads the resulting
+    // renderer below. Boot (including a rejected save) still needs exactly
+    // one warm-up before the first guest draw.
+    if (!resources_loaded_) {
+        system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(false, nullptr);
+        resources_loaded_ = true;
+        if (restoreWarmed) restoreWarmed();
+    }
+}
+
 void SessionControls::process(Core::System& system, bool paused) {
     const int multiplier = speedMultiplier.load();
     // Change wall-clock pacing; every guest CPU/DSP tick continues to execute.
@@ -34,7 +45,7 @@ void SessionControls::process(Core::System& system, bool paused) {
             if (system.Kernel().AreAsyncOperationsPending()) {
                 if (paused || std::chrono::steady_clock::now() >= deadline_) {
                     operation_.reset(); processing_.reset();
-                    if (restoreWarmed) restoreWarmed();
+                    if (resources_loaded_ && restoreWarmed) restoreWarmed();
                     states.complete(StateStatus::Failed, "Pending game operations prevented a safe snapshot. Resume and retry.");
                 }
                 return;
@@ -46,7 +57,8 @@ void SessionControls::process(Core::System& system, bool paused) {
         if (operation_->current() != AsyncStateOperation::Phase::Done) return;
         const auto error = operation_->failure();
         const bool failed_restore = processing_->restore && !error.empty() && operation_->boundaryStarted();
-        if (processing_->restore && !error.empty() && !failed_restore && restoreWarmed) restoreWarmed();
+        if (resources_loaded_ && processing_->restore && !error.empty() && !failed_restore &&
+            restoreWarmed) restoreWarmed();
         states.complete(error.empty() ? (processing_->restore ? StateStatus::Restored : StateStatus::Saved)
                                       : StateStatus::Failed, error);
         operation_.reset(); processing_.reset();
@@ -94,6 +106,8 @@ void SessionControls::process(Core::System& system, bool paused) {
                 auto& renderer = system.GPU().Renderer();
                 renderer.Rasterizer()->LoadDefaultDiskResources(false, nullptr);
                 renderer.InvalidatePresentationCache();
+                // atBoundary() synchronizes this write with the guest thread.
+                resources_loaded_ = true;
                 if (restoreWarmed) restoreWarmed();
             } else {
                 if (capturePreview) capturePreview(system, request.slot);

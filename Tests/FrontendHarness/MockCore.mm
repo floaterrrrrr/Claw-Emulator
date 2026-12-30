@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <chrono>
 static std::atomic<bool> running{false}, paused{false}, mixing{false};
+static std::atomic_bool presentationSuspended{false};
 static std::atomic<int> loads{0}, stops{0}, saved{0}, restored{0}, operation{0}, last_button{0};
 static std::atomic<unsigned> heldButtons{0};
 static std::atomic<int> comboPresses{0};
@@ -36,7 +37,7 @@ int Claw3DSLoad(const char*, const char*, void* top, void* bottom, int resolutio
     heldButtons = 0; comboPresses = 0;
     coreType = 0; selectedTitle = 0x0004000001234500ULL;
     selectedResolution = resolution; selectedUpscale = upscale;
-    loads.fetch_add(1); running = true; paused = true;
+    loads.fetch_add(1); running = true; paused = true; presentationSuspended = false;
     mixing = (AVAudioSession.sharedInstance.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers) != 0;
     Record("load");
     for (void* pointer : {top, bottom}) {
@@ -61,12 +62,26 @@ const char* Claw3DSLastError() { return ""; }
 void Claw3DSStop() { std::this_thread::sleep_for(std::chrono::milliseconds(120)); ++stops; running = false; Record("joined_stop"); }
 void Claw3DSRequestStop() {}
 void Claw3DSPause(bool value) { paused = value; Record(value ? "pause" : "resume"); }
+void Claw3DSSetPresentationSuspended(bool value, bool) { presentationSuspended = value; }
+bool Claw3DSPresentationIsDrained() { return presentationSuspended.load(); }
 void Claw3DSSetFastForward(bool value) { Claw3DSSetSpeed(value ? 2 : 1); }
 void Claw3DSSetSpeed(int value) { speed = value; Record("speed"); }
 void Claw3DSSetVolume(float value) { volume = value; Record("volume"); }
 void Claw3DSSetDisableRightEyeRender(bool) {}
 void Claw3DSSetAsyncShaderCompilation(bool) {}
+void Claw3DSReloadCheats(uint64_t) {}
+bool Claw3DSHasActiveCheats() { return false; }
 void Claw3DSMemoryPressure() {}
+void Claw3DSSetFrameGeneration120Hz(bool) {}
+void Claw3DSWarmMetalPipelines() {}
+void Claw3DSSetPredictiveShaderCaching(bool) {}
+int64_t Claw3DSShaderCacheSize() { return 0; }
+bool Claw3DSClearShaderCache() { return true; }
+bool Claw3DSConsumeRefreshRequest() { return false; }
+bool Claw3DSConsumePhaseResyncRequest() { return false; }
+int Claw3DSExtractCIA(const char*, const char*) { return -1; }
+void Claw3DSRequestPipelineCacheSave() {}
+void ClawAdviseLaunchRead(const char*) {}
 uint64_t Claw3DSCurrentTitle() { return selectedTitle.load(); }
 bool Claw3DSRestoreDisplayReady() { return running.load() && !paused.load(); }
 int Claw3DSCopySavePreview(uint64_t, int, void*, int, int*, int*) { return 0; }
@@ -129,17 +144,44 @@ int ClawRetroLoad(int core, uint64_t title, const char* rom, const char* data, v
 void ClawRetroStop() { Claw3DSStop(); }
 void ClawRetroRequestStop() { Claw3DSRequestStop(); }
 void ClawRetroPause(bool value) { Claw3DSPause(value); }
+void ClawRetroSetPresentationSuspended(bool) {}
 void ClawRetroSetSpeed(int value) { Claw3DSSetSpeed(value); }
 void ClawRetroSetVolume(float value) { Claw3DSSetVolume(value); }
 void ClawRetroButton(int key, bool value) { Claw3DSButton(key, value); }
 void ClawRetroAnalog(float x, float y) { Claw3DSAnalog(x, y); }
 void ClawRetroTouch(float x, float y, bool down) { Claw3DSTouch(x, y, down); }
 bool ClawRetroState(int slot, bool restore) { return restore ? Claw3DSLoadState(slot) : Claw3DSSaveState(slot); }
+void ClawRetroBlockStateLoading() {}
 int ClawRetroStateStatus() { return Claw3DSStateStatus(); }
 bool ClawRetroIsRunning() { return Claw3DSIsRunning(); }
 double ClawRetroFPS() { return 60; }
+ClawFrameTimes ClawTakeFrameTimes() { return {60, 0, 16.7, 16.7}; }
+void ClawResetFrameTimes() {}
 const char* ClawRetroPerformanceReport() { return "Fixture retro presentation sample"; }
 const char* ClawRetroError() { return ""; }
+bool ClawRetroMemoryReady() { return running.load(); }
+bool ClawRetroSnapshotMemory(ClawRetroMemSnapshot*) { return false; }
+void ClawRetroRegisterAchievementCallbacks(
+    void (*)(void), void (*)(void), void (*)(void),
+    bool (*)(uint8_t**, size_t*, void (**)(void*)),
+    bool (*)(const uint8_t*, size_t)) {}
+void ClawRAInitialize() {}
+void ClawRASetHardcoreEnabled(bool) {}
+void ClawRASetRichPresenceEnabled(bool) {}
+void ClawRASetUnlockCallback(ClawRAUnlockCallback) {}
+void ClawRAEnumerateUnlockedAchievements(ClawRAUnlockedItemCallback, void*) {}
+bool ClawRAEnumerateAchievements(ClawRAAchievementCallback, void*) { return false; }
+void ClawRALoginWithPassword(const char*, const char*, ClawRALoginCallback cb, void* ctx) {
+    if (cb) cb(false, "", "", "", 0, 0, "Offline test fixture", ctx);
+}
+void ClawRALoginWithToken(const char*, const char*, ClawRALoginCallback cb, void* ctx) {
+    if (cb) cb(false, "", "", "", 0, 0, "Offline test fixture", ctx);
+}
+void ClawRALogout() {}
+void ClawRALoadGame(uint32_t, const char*, ClawRAGameLoadCallback cb, void* ctx) {
+    if (cb) cb(false, 0, "", 0, 0, 0, 0, "Offline test fixture", ctx);
+}
+void ClawRAUnloadGame() {}
 const char* Claw3DSTestState() {
     static thread_local char message[240];
     std::snprintf(message, sizeof(message), "running=%d paused=%d volume=%.2f loads=%d stops=%d saved=%d restored=%d mix=%d last=%d touch=%d speed=%d resolution=%d upscale=%d touches=%d held=%u combo=%d",
@@ -154,3 +196,11 @@ static std::atomic<int> fixtureThermalState{0};
 void Claw3DSSetThermalState(int value) { fixtureThermalState = value >= 2 ? value : 0; }
 int Claw3DSAppliedThermalState() { return fixtureThermalState; }
 uint64_t Claw3DSAvailableMemoryBytes() { return 1024ULL * 1024 * 1024; }
+
+int Claw3DSMaximumResolution() { return 4; }
+int Claw3DSActiveResolution() { return selectedResolution.load(); }
+bool Claw3DSFrameGenerationSupported() { return false; }
+bool Claw3DSDisplayTick(void*, double, double) { return false; }
+void Claw3DSResetDisplay() {}
+int Claw3DSActiveEffects() { return 0; }
+ClawDisplayStats Claw3DSDisplayStats() { return {30, 30, 0, 30, "waiting", "native", ""}; }

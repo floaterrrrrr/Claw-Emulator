@@ -11,6 +11,23 @@ root = Path(__file__).resolve().parents[1]
 info = plistlib.loads((root / "App/Info.plist").read_bytes())
 assert re.fullmatch(r"[1-9][0-9]*", info["CFBundleVersion"]), "Build number must be a positive integer"
 assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["CFBundleShortVersionString"])
+metadata = json.loads((root / "Distribution/app-store-metadata.json").read_text(encoding="utf-8"))
+assert metadata["version"] == info["CFBundleShortVersionString"], "Archive and app versions must match"
+assert info["LSSupportsGameMode"] is True
+assert info["LSApplicationCategoryType"] == "public.app-category.games"
+assert isinstance(info.get("NSLocalNetworkUsageDescription"), str) and info["NSLocalNetworkUsageDescription"].strip()
+assert "_http._tcp" in info.get("NSBonjourServices", [])
+skin_types = {
+    "com.rileytestut.delta.skin": {"deltaskin"},
+    "public.aoshuang.skin": {"manicskin"},
+}
+imported = {item["UTTypeIdentifier"]: item for item in info["UTImportedTypeDeclarations"]}
+viewable = {uti for item in info["CFBundleDocumentTypes"] if item["CFBundleTypeRole"] == "Viewer"
+            for uti in item["LSItemContentTypes"]}
+assert viewable >= {"public.data", "public.archive", *skin_types}, "Missing game or skin document handler"
+for uti, extensions in skin_types.items():
+    assert "public.data" in imported[uti]["UTTypeConformsTo"]
+    assert set(imported[uti]["UTTypeTagSpecification"]["public.filename-extension"]) == extensions
 palette = re.findall(r"case \.(\w+): return 0x([0-9A-Fa-f]{6})", (root / "App/AppIconPolicy.swift").read_text())
 alternates = {"AppIcon" + name.capitalize() for name, _ in palette if name != "original"}
 catalogs = list((root / "App/Assets.xcassets").glob("*.appiconset"))
@@ -40,8 +57,11 @@ for catalog in catalogs:
             offset += size + 12
         assert offset == len(data)
 assert len(hashes) == len(catalogs), "Icon choices must have distinct artwork"
-for project in ["project.yml", "Claw.xcodeproj/project.pbxproj", "Tests/FrontendHarness/project.yml"]:
-    contents = (root / project).read_text()
+projects = ["project.yml", "Claw.xcodeproj/project.pbxproj", "Tests/FrontendHarness/project.yml"]
+if not (root / "SOURCE_SNAPSHOT.json").exists():
+    projects.append("Kalos3DS.xcodeproj/project.pbxproj")
+for project in projects:
+    contents = (root / project).read_text(encoding="utf-8")
     assert "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES" in contents
     assert "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS" in contents
     assert all(name in contents for name in alternates), f"Missing alternate icon setting in {project}"

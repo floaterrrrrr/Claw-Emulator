@@ -3,6 +3,9 @@
 // Refer to the license.txt file included.
 
 #include <stdexcept>
+#if CLAW_ENABLE_METALFX
+#include "ParallelLoader/Telemetry.hpp"
+#endif
 #include <utility>
 #include <boost/serialization/array.hpp>
 #include "audio_core/dsp_interface.h"
@@ -443,7 +446,12 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
     }
 
     std::shared_ptr<Kernel::Process> process;
-    const Loader::ResultStatus load_result{app_loader->Load(process)};
+    const Loader::ResultStatus load_result = [&] {
+#if CLAW_ENABLE_METALFX
+        Claw::Perf::Stage timer{"guest executable load"};
+#endif
+        return app_loader->Load(process);
+    }();
     if (Loader::ResultStatus::Success != load_result) {
         LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
         System::Shutdown();
@@ -598,8 +606,13 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
         dsp_core = std::make_unique<AudioCore::DspLle>(*this, multithread);
     }
 
-    dsp_core->SetSink(Settings::values.output_type.GetValue(),
-                      Settings::values.output_device.GetValue());
+    {
+#if CLAW_ENABLE_METALFX
+        Claw::Perf::Stage timer{"guest audio sink"};
+#endif
+        dsp_core->SetSink(Settings::values.output_type.GetValue(),
+                          Settings::values.output_device.GetValue());
+    }
     dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
 
 #ifdef ENABLE_SCRIPTING
@@ -626,7 +639,12 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     custom_tex_manager = std::make_unique<VideoCore::CustomTexManager>(*this);
 
     auto gsp = service_manager->GetService<Service::GSP::GSP_GPU>("gsp::Gpu");
-    gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
+    {
+#if CLAW_ENABLE_METALFX
+        Claw::Perf::Stage timer{"guest GPU initialization"};
+#endif
+        gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
+    }
     gpu->SetInterruptHandler([gsp](Service::GSP::InterruptId interrupt_id, u64 wait_delay_ns) {
         gsp->SignalInterrupt(interrupt_id, wait_delay_ns);
     });
@@ -941,6 +959,14 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar & mem_mode;
 
     if (Archive::is_loading::value) {
+        // The New 3DS modes place kernel memory above 128 MB. Report such a state as an error; the
+        // kernel would otherwise abort the app on the layout mismatch.
+        const bool state_is_new_3ds = mem_mode == Kernel::MemoryMode::NewProd ||
+                                      mem_mode == Kernel::MemoryMode::NewDev1;
+        if (state_is_new_3ds != Settings::values.is_new_3ds.GetValue()) {
+            throw std::runtime_error("This save state was made in a different console mode.");
+        }
+
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
         // Shutdown, but persist a few things between loads...
         Shutdown(true);

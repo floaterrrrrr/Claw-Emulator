@@ -13,6 +13,9 @@
 #include <type_traits>
 #include <vector>
 #include <queue>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
@@ -41,6 +44,9 @@ public:
         : workers_queued{num_workers}, thread_name{name} {
         const auto lambda = [this, func](std::stop_token stop_token, std::size_t index) {
             Common::SetCurrentThreadName(thread_name.data());
+#if defined(__APPLE__)
+            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
             {
                 [[maybe_unused]] std::conditional_t<with_state, StateType, int> state{func(index)};
                 while (!stop_token.stop_requested()) {

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Just enough of the Metal standard library to run App/ThreeDSDisplay.metal on
+// the CPU. half is a real 16-bit float, so its rounding is the rounding on test.
+#pragma once
+#include <algorithm>
+#include <atomic>
+#include <barrier>
+#include <cmath>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+#define kernel
+#define constant const
+#define device
+#define threadgroup static
+
+namespace metal {
+using uint = uint32_t;
+using half = _Float16;
+constexpr half operator""h(long double v) { return static_cast<half>(v); }
+
+template <typename T, int N> struct Vec;
+template <typename T> struct Vec<T, 2> {
+    T x, y;
+    Vec() = default;
+    explicit Vec(T v) : x(v), y(v) {}
+    template <typename A, typename B> Vec(A a, B b) : x(T(a)), y(T(b)) {}
+    template <typename U> explicit Vec(Vec<U, 2> v) : x(T(v.x)), y(T(v.y)) {}
+    T& operator[](int i) { return (&x)[i]; }
+    const T& operator[](int i) const { return (&x)[i]; }
+};
+template <typename T> struct Vec<T, 3> {
+    T x, y, z;
+    Vec() = default;
+    explicit Vec(T v) : x(v), y(v), z(v) {}
+    template <typename A, typename B, typename C> Vec(A a, B b, C c) : x(T(a)), y(T(b)), z(T(c)) {}
+    T& operator[](int i) { return (&x)[i]; }
+    const T& operator[](int i) const { return (&x)[i]; }
+};
+template <typename T> struct Vec<T, 4> {
+    union {
+        struct { T x, y, z, w; };
+        Vec<T, 3> rgb;
+    };
+    Vec() : x(), y(), z(), w() {}
+    explicit Vec(T v) : x(v), y(v), z(v), w(v) {}
+    template <typename A, typename B, typename C, typename D>
+    Vec(A a, B b, C c, D d) : x(T(a)), y(T(b)), z(T(c)), w(T(d)) {}
+    template <typename A, typename B, typename C>
+    Vec(Vec<A, 2> v, B b, C c) : x(T(v.x)), y(T(v.y)), z(T(b)), w(T(c)) {}
+    // Metal does not convert between vector types implicitly.
+    template <typename B> Vec(Vec<T, 3> v, B b) : x(v.x), y(v.y), z(v.z), w(T(b)) {}
+    template <typename U> explicit Vec(Vec<U, 4> v) : x(T(v.x)), y(T(v.y)), z(T(v.z)), w(T(v.w)) {}
+    T& operator[](int i) { return (&x)[i]; }
+    const T& operator[](int i) const { return (&x)[i]; }
+};
+using float2 = Vec<float, 2>; using float3 = Vec<float, 3>; using float4 = Vec<float, 4>;
+using half2 = Vec<half, 2>; using half3 = Vec<half, 3>; using half4 = Vec<half, 4>;
+using short2 = Vec<short, 2>; using int2 = Vec<int, 2>; using uint2 = Vec<uint, 2>; using uint3 = Vec<uint, 3>;
+
+// Vectors only mix with the same element type. Scalars convert to it, except
+// that a float scalar must not silently widen or narrow a half vector.
+template <typename T, typename S>
+concept Scalar = std::is_arithmetic_v<S> && !(std::is_same_v<T, half> && !std::is_same_v<S, half> &&
+                                              !std::is_integral_v<S>) || std::is_same_v<T, S>;
+#define CLAW_OP(op)                                                                              \
+    template <typename T, int N> Vec<T, N> operator op(Vec<T, N> a, Vec<T, N> b) {               \
+        Vec<T, N> r; for (int i = 0; i < N; ++i) r[i] = T(a[i] op b[i]); return r; }             \
+    template <typename T, int N, typename S> requires Scalar<T, S>                               \
+    Vec<T, N> operator op(Vec<T, N> a, S b) { return a op Vec<T, N>(T(b)); }                     \
+    template <typename T, int N, typename S> requires Scalar<T, S>                               \
+    Vec<T, N> operator op(S a, Vec<T, N> b) { return Vec<T, N>(T(a)) op b; }
+CLAW_OP(+) CLAW_OP(-) CLAW_OP(*) CLAW_OP(/)
+#undef CLAW_OP
+template <typename T, int N> Vec<T, N>& operator+=(Vec<T, N>& a, Vec<T, N> b) { return a = a + b; }
+
+template <int N> struct Bools { bool v[N]; };
+template <typename T, int N> Bools<N> operator>=(Vec<T, N> a, Vec<T, N> b) {
+    Bools<N> r; for (int i = 0; i < N; ++i) r.v[i] = a[i] >= b[i]; return r; }
+template <typename T, int N> Bools<N> operator<(Vec<T, N> a, Vec<T, N> b) {
+    Bools<N> r; for (int i = 0; i < N; ++i) r.v[i] = a[i] < b[i]; return r; }
+template <int N> bool any(Bools<N> b) { return std::any_of(b.v, b.v + N, [](bool x) { return x; }); }
+template <int N> bool all(Bools<N> b) { return std::all_of(b.v, b.v + N, [](bool x) { return x; }); }
+
+template <typename T> requires (!requires(T v) { v.x; }) T min(T a, T b) { return b < a ? b : a; }
+template <typename T, int N> Vec<T, N> min(Vec<T, N> a, Vec<T, N> b) {
+    for (int i = 0; i < N; ++i) a[i] = b[i] < a[i] ? b[i] : a[i]; return a; }
+template <typename T> requires (!requires(T v) { v.x; }) T max(T a, T b) { return a < b ? b : a; }
+template <typename T> requires (!requires(T v) { v.x; }) T abs(T v) { return v < 0 ? T(-v) : v; }
+template <typename T, int N> Vec<T, N> abs(Vec<T, N> v) {
+    for (int i = 0; i < N; ++i) v[i] = metal::abs(v[i]); return v; }
+template <typename T, int N> Vec<T, N> clamp(Vec<T, N> v, T lo, T hi) {
+    for (int i = 0; i < N; ++i) v[i] = std::clamp(v[i], lo, hi); return v; }
+template <typename T, int N> T dot(Vec<T, N> a, Vec<T, N> b) {
+    T r = T(a[0] * b[0]); for (int i = 1; i < N; ++i) r = T(r + T(a[i] * b[i])); return r; }
+// round and scalar abs come from the C library as well.
+
+namespace access { enum Mode { sample, write }; }
+namespace coord { struct normalized_t {}; constexpr normalized_t normalized; }
+namespace address { struct edge_t {}; constexpr edge_t clamp_to_edge; }
+namespace filter { struct linear_t {}; constexpr linear_t linear; }
+struct sampler { template <typename... A> constexpr sampler(A...) {} };
+
+struct Image {
+    uint width, height;
+    std::vector<float> data; // RGBA
+    Image(uint w, uint h) : width(w), height(h), data(size_t{w} * h * 4) {}
+    float* At(uint x, uint y) { return &data[(size_t{y} * width + x) * 4]; }
+};
+template <typename T, access::Mode M> struct texture2d {
+    Image* image;
+    uint get_width() const { return image->width; }
+    uint get_height() const { return image->height; }
+    Vec<T, 4> sample(sampler, float2 uv) const {
+        // GPUs weigh the four texels with 8 bits of fraction.
+        const float x = std::floor((uv.x * image->width - 0.5f) * 256 + 0.5f) / 256;
+        const float y = std::floor((uv.y * image->height - 0.5f) * 256 + 0.5f) / 256;
+        const float x0 = std::floor(x), y0 = std::floor(y), fx = x - x0, fy = y - y0;
+        const auto at = [&](float px, float py) {
+            return image->At(uint(std::clamp(px, 0.0f, image->width - 1.0f)),
+                             uint(std::clamp(py, 0.0f, image->height - 1.0f)));
+        };
+        const float *a = at(x0, y0), *b = at(x0 + 1, y0), *c = at(x0, y0 + 1), *d = at(x0 + 1, y0 + 1);
+        Vec<T, 4> r;
+        for (int i = 0; i < 4; ++i)
+            r[i] = T((a[i] * (1 - fx) + b[i] * fx) * (1 - fy) + (c[i] * (1 - fx) + d[i] * fx) * fy);
+        return r;
+    }
+    void write(Vec<T, 4> v, uint2 p) const {
+        for (int i = 0; i < 4; ++i) image->At(p.x, p.y)[i] = float(v[i]);
+    }
+};
+
+struct atomic_uint { std::atomic<uint> value{0}; };
+inline std::atomic<unsigned> atomic_writes{0};
+constexpr auto memory_order_relaxed = std::memory_order_relaxed;
+inline void atomic_fetch_add_explicit(atomic_uint* to, uint v, std::memory_order order) {
+    ++atomic_writes;
+    to->value.fetch_add(v, order);
+}
+enum class mem_flags { mem_threadgroup };
+inline std::barrier<>* group_barrier = nullptr;
+inline void threadgroup_barrier(mem_flags) { group_barrier->arrive_and_wait(); }
+} // namespace metal

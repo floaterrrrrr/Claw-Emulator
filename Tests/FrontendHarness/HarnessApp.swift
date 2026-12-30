@@ -23,6 +23,12 @@ import UIKit
         try? FileManager.default.removeItem(at: DiskStore.coreDirectory.appendingPathComponent("save_states"))
         if ProcessInfo.processInfo.arguments.contains("--test-library") { prepareLibraryFixture() }
         if ProcessInfo.processInfo.arguments.contains("--test-imported-preview") { try? prepareImportedPreviewFixture() }
+        if ProcessInfo.processInfo.arguments.contains("--test-minimal-floating") {
+            for orientation in ["portrait", "landscape"] {
+                let key = ImportedSkin.assignmentKey(system: .threeDS, orientation: orientation)
+                UserDefaults.standard.register(defaults: [key: ControllerSkinLayout.minimalFloatingID])
+            }
+        }
         for key in ["gameOrientation", "controlOpacity", "showGameStats", "largerTouchScreen", "gameVolume",
                     "controllerSkin", "atomicControllerSkin", "autosaveEnabled", "controlHaptics"] {
             UserDefaults.standard.removeObject(forKey: key)
@@ -49,7 +55,7 @@ struct HarnessRoot: View {
         Button("Play fixture") { playing = true }.accessibilityIdentifier("playFixture")
             .fullScreenCover(isPresented: $playing) {
                 GameScreen(game: Game(id: fixtureID, name: "Fixture game", fileName: "fixture." + platform.rawValue, system: platform),
-                    resolution: Int(Claw3DSDefaultResolution()), cpuClock: 100, asyncShaders: true, upscaleInput: Int(Claw3DSDefaultMetalFXInput()),
+                    resolution: Int(Claw3DSDefaultResolution()), cpuClock: 100, asyncShaders: true, displayOptions: Int(Claw3DSDefaultMetalFXInput()),
                     initialStateSlot: ProcessInfo.processInfo.arguments.contains("--test-initial-restore") ? 1 : nil,
                     onExit: { playing = false })
                     .preferredColorScheme(.dark)

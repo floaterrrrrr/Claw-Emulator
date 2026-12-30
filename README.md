@@ -43,9 +43,37 @@ For help and source-access questions, contact [feedback@salamlabs.io](mailto:fee
 
 ## Open source and acknowledgements
 
-Claw is open source under the [GNU General Public License v3](LICENSE). Its emulation cores and dependencies retain their own licenses and attribution, including Cytrus/Azahar/Citra, the bundled libretro cores, MoltenVK, FFmpeg, and Boost.
+Claw is open source under the [GNU General Public License v3](LICENSE). Its emulation cores and dependencies retain their own licenses and attribution, including Cytrus/Azahar/Citra, the bundled libretro cores, rcheevos, MoltenVK, FFmpeg, and Boost.
 
 Dependency sources, revisions, build recipes, and notices are retained in [ThirdParty](ThirdParty/), [Distribution](Distribution/), and [App/Legal](App/Legal/).
+
+### rcheevos
+
+Optional RetroAchievements support uses [rcheevos](https://github.com/RetroAchievements/rcheevos), pinned to commit `1433173220a7eaede6a9ed7a18e94117be1821e0` and distributed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2018 RetroAchievements.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 Claw is an independent project and is not affiliated with, sponsored by, or endorsed by Nintendo or any other console manufacturer. Console names and trademarks belong to their respective owners and identify platform compatibility.
 

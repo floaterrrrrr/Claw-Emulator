@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include "MobileThermal.hpp"
+#include "ParallelLoader/Telemetry.hpp"
 #include "common/common_paths.h"
 #include "common/file_util.h"
 #include "common/scm_rev.h"
@@ -59,7 +61,8 @@ static VideoCore::DiskResourceLoadCallback MakeThrottledCallback(
 void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback) {
 
-    if (!Settings::values.use_disk_shader_cache)
+    auto session = Claw::ShaderCache::control.Acquire(cache_epoch);
+    if (!session || !Settings::values.use_disk_shader_cache)
         return;
 
     auto new_callback = MakeThrottledCallback(callback);
@@ -75,6 +78,18 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
     }
     if (!stop_loading && !InitPLCache(stop_loading, new_callback)) {
         RecreateCache(pl_cache, CacheFileType::PL_CACHE);
+    }
+
+    if (!stop_loading && title_id && parent.instance.IsMoltenVK() &&
+        Settings::values.async_shader_compilation.GetValue()) {
+        try {
+            if (!parent.EnsureDirectories()) return;
+            prediction_path = fmt::format("{}{:016X}.warm", parent.GetPipelineCacheDir(), title_id);
+            predictions = std::make_unique<Claw::ShaderCache::Predictions>(title_id, parent.cache_identity);
+            predictions->Load(prediction_path);
+        } catch (...) {
+            predictions.reset(); // disk and prediction memory are optional
+        }
     }
 }
 
@@ -240,6 +255,38 @@ ShaderDiskCache::~ShaderDiskCache() {
     // Tasks capture shaders and this cache; drain them before destroying storage.
     parent.shader_workers.WaitForRequests();
     parent.pipeline_workers.WaitForRequests();
+    SavePredictions();
+}
+
+void ShaderDiskCache::SavePredictions() noexcept {
+    try {
+        auto job = Claw::ShaderCache::control.Acquire(cache_epoch);
+        if (job && predictions && predictions->Dirty()) predictions->Save(prediction_path);
+    } catch (...) {
+        // Leave the last complete snapshot intact.
+    }
+}
+
+void ShaderDiskCache::WarmFrame(bool boot) {
+    if (!predictions || !Claw::ShaderCache::control.Allowed(cache_epoch)) return;
+    if (const auto cost = warm_cost_us.exchange(0)) warm_budget.Completed(cost * 0.001);
+    const bool pressure = Claw::Perf::frames.ConsumeLoadSpike() || Claw::MobileThermallyLimited() ||
+                          Claw::mobile_requested_thermal_state.load(std::memory_order_relaxed) >= 2 ||
+                          Settings::GetFrameLimit() != 100.0 ||
+                          !Settings::values.async_shader_compilation.GetValue();
+    if (!warm_budget.Allow(boot, pressure, GraphicsPipeline::CompilerIdle())) return;
+
+    // Only touch validated pipeline objects on the owning renderer thread.
+    // Skip stale/already-ready hints without scanning the table each frame.
+    for (unsigned probe = 0; probe < 8; ++probe) {
+        const auto key = predictions->Next(warm_budget.AllowRanked());
+        if (!key) break;
+        auto it = graphics_pipelines.find(key);
+        if (it != graphics_pipelines.end() && it.value()->TryWarm(warm_cost_us, cache_epoch)) {
+            warm_budget.Issued();
+            break;
+        }
+    }
 }
 
 GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
@@ -259,16 +306,18 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
         }
         it.value() = std::make_unique<GraphicsPipeline>(
             parent.instance, parent.renderpass_cache, info, *parent.driver_pipeline_cache,
-            *parent.pipeline_layout, parent.current_shaders, &parent.pipeline_workers);
+            *parent.pipeline_layout, parent.current_shaders, &parent.pipeline_workers,
+            optimized_hash);
     }
 
     if (known_graphic_pipelines.emplace(hash).second) {
         LOG_NEW_OBJECT(Render_Vulkan, "New Pipeline {:016X}", hash);
 
-        PLConfigEntry entry{
-            .version = PLConfigEntry::EXPECTED_VERSION,
-            .pl_info = info.state,
-        };
+        // HashableStruct hashes the zeroed padding too. Preserve the complete
+        // representation in both directions, including on optimized builds.
+        PLConfigEntry entry{};
+        entry.version = PLConfigEntry::EXPECTED_VERSION;
+        std::memcpy(&entry.pl_info, &info.state, sizeof(info.state));
 
         AppendPLConfig(pl_cache, entry, hash);
     }
@@ -276,10 +325,12 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
     return it.value().get();
 }
 
-ShaderDiskCache::SourceFileCacheVersionHash ShaderDiskCache::GetSourceFileCacheVersionHash() {
+ShaderDiskCache::SourceFileCacheVersionHash ShaderDiskCache::GetSourceFileCacheVersionHash() const {
     SourceFileCacheVersionHash hash{};
     const std::size_t length = std::min(std::strlen(Common::g_shader_cache_version), hash.size());
     std::memcpy(hash.data(), Common::g_shader_cache_version, length);
+    std::memcpy(hash.data() + hash.size() - sizeof(parent.cache_identity), &parent.cache_identity,
+                sizeof(parent.cache_identity));
     return hash;
 }
 
@@ -308,7 +359,8 @@ ShaderDiskCache::CacheEntry::CacheEntryHeader ShaderDiskCache::CacheFile::ReadAt
 
     CacheEntry::CacheEntryHeader header;
 
-    if (!ReadFromFileCached(&header, position, sizeof(header))) {
+    if (!ReadFromFileCached(&header, position, sizeof(header)) ||
+        !header.Valid() || header.entry_size > file_size - position) {
         return CacheEntry::CacheEntryHeader();
     }
 
@@ -324,27 +376,36 @@ ShaderDiskCache::CacheEntry ShaderDiskCache::CacheFile::ReadAt(size_t position) 
 
     res.header = ReadAtHeader(position);
 
-    if (res.header.Valid()) {
-
-        // We have everything validated, read the data.
-        u32 payload_size = res.header.entry_size - headers_size;
-        std::vector<u8> payload(payload_size);
-
-        if (ReadFromFileCached(payload.data(), (position + sizeof(CacheEntry::CacheEntryHeader)),
-                               payload_size)) {
-            // Decompress data if needed
-            if (res.header.zstd_compressed) {
-                if (Common::Compression::GetDecompressedSize(payload) <
-                    CacheEntry::MAX_ENTRY_SIZE) {
-                    res.data = Common::Compression::DecompressDataZSTD(payload);
-                    res.valid = true;
-                }
-            } else {
-                res.data = std::move(payload);
-                res.valid = true;
-            }
-        }
+    if (!res.header.Valid()) return res;
+    CacheEntry::CacheEntryFooter footer{};
+    const size_t payload_size = res.header.entry_size - headers_size;
+    const size_t start = position + sizeof(res.header);
+    std::vector<u8> payload(payload_size);
+    if (!ReadFromFileCached(payload.data(), start, payload_size) ||
+        !ReadFromFileCached(&footer, start + payload_size, sizeof(footer)) ||
+        footer.version != CacheEntry::CacheEntryFooter::ENTRY_VERSION ||
+        footer.entry_size != res.header.entry_size || footer.entry_id >= next_entry_id ||
+        footer.checksum != Claw::ShaderCache::Digest(payload, Claw::ShaderCache::Digest(
+            {reinterpret_cast<const u8*>(&res.header), sizeof(res.header)}, footer.first_word))) {
+        return res;
     }
+
+    if (res.header.zstd_compressed) {
+        const auto size = Common::Compression::GetDecompressedSize(payload);
+        if (!size || size >= CacheEntry::MAX_ENTRY_SIZE) return res;
+        res.data = Common::Compression::DecompressDataZSTD(payload);
+        if (res.data.size() != size) return res;
+    } else {
+        res.data = std::move(payload);
+    }
+    if (res.Type() == CacheEntryType::VS_SPIRV || res.Type() == CacheEntryType::FS_SPIRV ||
+        res.Type() == CacheEntryType::GS_SPIRV) {
+        if (res.data.size() < 5 * sizeof(u32) || res.data.size() % sizeof(u32)) return res;
+        u32 magic;
+        std::memcpy(&magic, res.data.data(), sizeof(magic));
+        if (magic != 0x07230203) return res;
+    }
+    res.valid = true;
     return res;
 }
 
@@ -367,8 +428,11 @@ size_t ShaderDiskCache::CacheFile::GetTotalEntries() {
 
     CacheEntry::CacheEntryFooter footer{};
 
-    if (file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
-        footer.version == CacheEntry::CacheEntryFooter::ENTRY_VERSION) {
+    if (file_size >= sizeof(footer) && file_size <= MaxFileBytes &&
+        file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
+        footer.version == CacheEntry::CacheEntryFooter::ENTRY_VERSION &&
+        footer.entry_id < MaxEntries &&
+        footer.entry_id + 1u <= file_size / (sizeof(CacheEntry::CacheEntryHeader) + sizeof(footer))) {
         next_entry_id = footer.entry_id + 1;
     } else {
         file_size = 0;
@@ -380,14 +444,15 @@ size_t ShaderDiskCache::CacheFile::GetTotalEntries() {
 
 void ShaderDiskCache::CacheFile::Append(CacheEntryType type, u64 id, std::span<const u8> data,
                                         bool compress) {
-    if (curr_mode != CacheOpMode::APPEND) {
+    if (curr_mode != CacheOpMode::APPEND || !Claw::ShaderCache::control.Allowed(file_epoch)) {
         return;
     }
 
     std::vector<u8> copy_data(data.begin(), data.end());
 
     append_worker.QueueWork([this, type, id, compress, data = std::move(copy_data)]() {
-        if (next_entry_id == SIZE_MAX || !file.IsGood()) {
+        auto job = Claw::ShaderCache::control.Acquire(file_epoch);
+        if (!job || next_entry_id >= MaxEntries || !file.IsGood()) {
             return;
         }
 
@@ -407,6 +472,8 @@ void ShaderDiskCache::CacheFile::Append(CacheEntryType type, u64 id, std::span<c
         } else {
             data_final = data;
         }
+        if (data_final.empty() || data_final.size() + headers_size >= CacheEntry::MAX_ENTRY_SIZE ||
+            file_size + data_final.size() + headers_size > MaxFileBytes) return;
         header.entry_version = CacheEntry::CacheEntryHeader::ENTRY_VERSION;
         footer.version.Assign(CacheEntry::CacheEntryFooter::ENTRY_VERSION);
         header.entry_size = footer.entry_size = data_final.size() + headers_size;
@@ -418,12 +485,16 @@ void ShaderDiskCache::CacheFile::Append(CacheEntryType type, u64 id, std::span<c
         std::vector<u8> out_data(data_final.size() + headers_size);
         memcpy(out_data.data(), &header, sizeof(header));
         memcpy(out_data.data() + sizeof(header), data_final.data(), data_final.size());
+        footer.checksum = Claw::ShaderCache::Digest(
+            data_final, Claw::ShaderCache::Digest({out_data.data(), sizeof(header)}, footer.first_word));
         memcpy(out_data.data() + sizeof(header) + data_final.size(), &footer, sizeof(footer));
 
-        file.WriteBytes(out_data.data(), out_data.size());
-        if (file.IsGood()) {
-            file.Flush();
+        if (file.WriteBytes(out_data.data(), out_data.size()) != out_data.size() ||
+            !file.IsGood() || !file.Flush()) {
+            next_entry_id = SIZE_MAX; // stop appending to an incomplete entry
+            return;
         }
+        file_size += out_data.size();
     });
 }
 
@@ -443,7 +514,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
         file = FileUtil::IOFile(filepath, "rb");
         bool is_open = file.IsGood();
         if (is_open) {
-            GetTotalEntries();
+            is_open = GetTotalEntries() != SIZE_MAX;
         }
         curr_mode = mode;
         return is_open;
@@ -489,7 +560,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
 }
 
 bool ShaderDiskCache::CacheFile::ReadFromFileCached(void* dst, size_t position, size_t size) {
-    if (!dst || position + size > file_size) {
+    if (!dst || position > file_size || size > file_size - position) {
         return false;
     }
 
@@ -537,7 +608,7 @@ std::string ShaderDiskCache::GetPLFile(u64 title_id, bool is_temp) const {
 }
 
 bool ShaderDiskCache::RecreateCache(CacheFile& file, CacheFileType type) {
-    file.SwitchMode(CacheFile::CacheOpMode::RECREATE);
+    if (!file.SwitchMode(CacheFile::CacheOpMode::RECREATE)) return false;
 
     std::array<char, 0x20> build_name{};
     size_t name_len = std::strlen(Common::g_build_fullname);
@@ -612,19 +683,16 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
         MALFORMED_DISK_CACHE;
     }
 
-    if (file_info->config_struct_hash != PicaVSConfigState::StructHash()) {
+    // Never synchronously regenerate an entire stale app/device cache on launch.
+    if (file_info->source_hash != GetSourceFileCacheVersionHash() ||
+        file_info->config_struct_hash != PicaVSConfigState::StructHash()) {
         LOG_ERROR(Render_Vulkan,
                   "Cache was created for a different PicaVSConfigState, resetting...");
         cleanup_on_error();
         return false;
     }
 
-    if (file_info->source_hash != GetSourceFileCacheVersionHash()) {
-        LOG_INFO(Render_Vulkan, "Cache contains old vertex program, cache needs regeneration.");
-        regenerate_file = std::make_unique<CacheFile>(GetVSFile(title_id, true));
-    }
-
-    if (file_info->profile != parent.profile && !regenerate_file) {
+    if (file_info->profile != parent.profile) {
         LOG_INFO(Render_Vulkan,
                  "Cache has driver and user settings mismatch, cache needs regeneration.");
         regenerate_file = std::make_unique<CacheFile>(GetVSFile(title_id, true));
@@ -768,7 +836,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                           entry->spirv_entry_id);
 
                 iter_config->second = &shader_it->second;
-                known_vertex_programs.emplace(entry->program_entry_id).second;
+                known_vertex_programs.emplace(entry->program_entry_id);
             } else {
                 // Cached SPIRV not found, need to recompile.
 
@@ -794,7 +862,9 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                     if (!program_cache_entry.Valid() ||
                         program_cache_entry.Type() != CacheEntryType::VS_PROGRAM ||
                         !(program_entry = program_cache_entry.Payload<VSProgramEntry>()) ||
-                        program_entry->version != VSProgramEntry::EXPECTED_VERSION) {
+                        program_entry->version != VSProgramEntry::EXPECTED_VERSION ||
+                        program_entry->program_len > program_entry->program_code.size() ||
+                        program_entry->swizzle_len > program_entry->swizzle_code.size()) {
                         MALFORMED_DISK_CACHE;
                     }
 
@@ -923,18 +993,15 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
         MALFORMED_DISK_CACHE;
     }
 
-    if (file_info->config_struct_hash != FSConfig::StructHash()) {
+    // Never synchronously regenerate an entire stale app/device cache on launch.
+    if (file_info->source_hash != GetSourceFileCacheVersionHash() ||
+        file_info->config_struct_hash != FSConfig::StructHash()) {
         LOG_ERROR(Render_Vulkan, "Cache was created for a different FSConfig, resetting...");
         cleanup_on_error();
         return false;
     }
 
-    if (file_info->source_hash != GetSourceFileCacheVersionHash()) {
-        LOG_INFO(Render_Vulkan, "Cache contains old fragment program, cache needs regeneration.");
-        regenerate_file = std::make_unique<CacheFile>(GetFSFile(title_id, true));
-    }
-
-    if (file_info->profile != parent.profile && !regenerate_file) {
+    if (file_info->profile != parent.profile) {
         LOG_INFO(Render_Vulkan,
                  "Cache has driver and user settings mismatch, cache needs regeneration.");
         regenerate_file = std::make_unique<CacheFile>(GetFSFile(title_id, true));
@@ -1140,7 +1207,9 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
         MALFORMED_DISK_CACHE;
     }
 
-    if (file_info->config_struct_hash != PicaGSConfigState::StructHash()) {
+    // Never synchronously regenerate an entire stale app/device cache on launch.
+    if (file_info->source_hash != GetSourceFileCacheVersionHash() ||
+        file_info->config_struct_hash != PicaGSConfigState::StructHash()) {
         LOG_ERROR(Render_Vulkan,
                   "Cache was created for a different PicaGSConfigState, resetting...");
         cleanup_on_error();
@@ -1152,12 +1221,7 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
     const auto geo_shaders_needed = parent.instance.UseGeometryShaders() &&
                                     !parent.instance.IsFragmentShaderBarycentricSupported();
 
-    if (geo_shaders_needed && file_info->source_hash != GetSourceFileCacheVersionHash()) {
-        LOG_INFO(Render_Vulkan, "Cache contains old fragment program, cache needs regeneration.");
-        regenerate_file = std::make_unique<CacheFile>(GetGSFile(title_id, true));
-    }
-
-    if (geo_shaders_needed && file_info->profile != parent.profile && !regenerate_file) {
+    if (geo_shaders_needed && file_info->profile != parent.profile) {
         LOG_INFO(Render_Vulkan,
                  "Cache has driver and user settings mismatch, cache needs regeneration.");
         regenerate_file = std::make_unique<CacheFile>(GetGSFile(title_id, true));
@@ -1339,6 +1403,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
         // Those jobs capture GraphicsPipeline::this and must finish first.
         parent.WaitShaderResources();
         graphics_pipelines.clear();
+        known_graphic_pipelines.clear();
     };
 
     LOG_INFO(Render_Vulkan, "Loading PL disk shader cache for title {:016X}", title_id);
@@ -1364,7 +1429,9 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
         MALFORMED_DISK_CACHE;
     }
 
-    if (file_info->config_struct_hash != StaticPipelineInfo::StructHash()) {
+    if (file_info->config_struct_hash != StaticPipelineInfo::StructHash() ||
+        file_info->source_hash != GetSourceFileCacheVersionHash() ||
+        file_info->profile != parent.profile) {
         LOG_ERROR(Render_Vulkan,
                   "Cache was created for a different StaticPipelineInfo, resetting...");
         cleanup_on_error();
@@ -1395,7 +1462,9 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
             const PLConfigEntry* entry;
 
             if (!(entry = curr.Payload<PLConfigEntry>()) ||
-                entry->version != PLConfigEntry::EXPECTED_VERSION) {
+                entry->version != PLConfigEntry::EXPECTED_VERSION ||
+                entry->pl_info.vertex_layout.binding_count > MAX_VERTEX_BINDINGS ||
+                entry->pl_info.vertex_layout.attribute_count > MAX_VERTEX_ATTRIBUTES) {
                 MALFORMED_DISK_CACHE;
             }
 
@@ -1404,6 +1473,11 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
                          tot_callback_index, "Pipeline");
             }
 
+            PipelineInfo info{};
+            std::memcpy(&info.state, &entry->pl_info, sizeof(info.state));
+            if (info.Hash() != curr.Id()) {
+                MALFORMED_DISK_CACHE;
+            }
             known_graphic_pipelines.emplace(curr.Id());
             auto pl_hash_opt = entry->pl_info.OptimizedHash(parent.instance);
 
@@ -1459,18 +1533,20 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
             }
 
             // Build the pipeline using the cached pipeline info.
-            // The dynamic state can be left default initialized.
-            PipelineInfo info{};
-            info.state = entry->pl_info;
 
             auto [it_pl, _] = graphics_pipelines.try_emplace(pl_hash_opt);
             it_pl.value() = std::make_unique<GraphicsPipeline>(
                 parent.instance, parent.renderpass_cache, info, *parent.driver_pipeline_cache,
-                *parent.pipeline_layout, shaders, &parent.pipeline_workers);
+                *parent.pipeline_layout, shaders, &parent.pipeline_workers, pl_hash_opt);
 
-            it_pl.value()->TryBuild(false);
-
-            LOG_DEBUG(Render_Vulkan, "    built.");
+            // MoltenVK serializes pipeline builds. With async shaders enabled,
+            // index now. Predictions or a real bind can trigger compilation.
+            // Keep the synchronous preload option.
+            if (parent.instance.IsMoltenVK() && Settings::values.async_shader_compilation.GetValue()) {
+                it_pl.value()->DeferUntilFirstBind();
+            } else {
+                it_pl.value()->TryBuild(false);
+            }
 
         } else {
             MALFORMED_DISK_CACHE;

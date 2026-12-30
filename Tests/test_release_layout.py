@@ -20,10 +20,7 @@ class ReleaseLayoutTests(unittest.TestCase):
     def test_phase_one_resources_and_entitlements(self):
         entitlement = plistlib.loads((ROOT / 'App/Claw.entitlements').read_bytes())
         self.assertIs(entitlement.get('com.apple.developer.kernel.increased-memory-limit'), True)
-        projects = ['Claw.xcodeproj']
-        if not (ROOT / 'SOURCE_SNAPSHOT.json').is_file():
-            projects.append('Kalos3DS.xcodeproj')
-        for name in projects:
+        for name in ['Claw.xcodeproj', 'Kalos3DS.xcodeproj']:
             project = (ROOT / name / 'project.pbxproj').read_text()
             self.assertEqual(project.count('CODE_SIGN_ENTITLEMENTS = App/Claw.entitlements;'), 2)
             self.assertIn('LegalDocument.swift in Sources', project)

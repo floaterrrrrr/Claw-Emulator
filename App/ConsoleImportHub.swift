@@ -3,6 +3,7 @@ import SwiftUI
 
 enum ConsoleImportResult {
     case games
+    case wifiDrop
     case load(Game, SaveEntry)
 }
 
@@ -38,6 +39,10 @@ struct ConsoleImportHub: View {
                         ConsoleActionTile(title: "Import games", subtitle: "Choose files from Files or iCloud Drive",
                                           symbol: "doc.badge.plus", prominent: true)
                     }.accessibilityIdentifier("importGamesFromFiles")
+                    Button { onResult(.wifiDrop) } label: {
+                        ConsoleActionTile(title: "Wi-Fi Drop", subtitle: "Scan a QR code to send files from a browser",
+                                          symbol: "qrcode")
+                    }.accessibilityIdentifier("importViaWiFiDrop")
                     Button { driveHelp = true } label: {
                         ConsoleActionTile(title: "Google Drive", subtitle: "Choose a game from your Drive in Files",
                                           symbol: "externaldrive")

@@ -74,6 +74,7 @@ public:
     std::function<bool(const std::string&)> restoreBudget;
     // Called only on the emulation thread; core settings never change on the UI thread.
     void process(Core::System& system, bool paused);
+    void prepareForRun(Core::System& system);
     // Called before starting a session, after the preceding core thread has joined.
     void joinStateWorker() { operation_.reset(); }
     void reset() {
@@ -82,8 +83,10 @@ public:
         states.reset();
         processing_.reset();
         applied_speed_.reset();
+        resources_loaded_ = false;
     }
 private:
+    bool resources_loaded_ = false;
     std::unique_ptr<AsyncStateOperation> operation_;
     std::optional<StateRequest> processing_;
     std::optional<int> applied_speed_;

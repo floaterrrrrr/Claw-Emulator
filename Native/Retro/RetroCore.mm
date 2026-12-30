@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "RetroCore.h"
+#include "ParallelLoader/ParallelBoot.hpp"
+#include "ParallelLoader/Telemetry.hpp"
+#import <os/proc.h>
 #include "RetroRuntime.hpp"
 #include "MobileThermal.hpp"
+#include "DisplayTelemetry.hpp"
 #include "audio_core/apple_pcm_converter.h"
 #include "audio_core/mobile_audio_buffer.h"
 #include "audio_core/mobile_audio_volume.h"
@@ -56,6 +60,9 @@ struct AppleHost {
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipeline;
     dispatch_semaphore_t inFlight;
+    std::mutex presentationMutex;
+    bool presentationSuspended = false;
+    std::atomic_bool resetDisplayLink{false};
     std::mutex renderLoopMutex;
     CFRunLoopRef renderLoop{};
     std::array<id<MTLTexture>, 3> textures{};
@@ -96,8 +103,8 @@ struct AppleHost {
         host.core->audioUnderruns.store(host.output.Underruns(), std::memory_order_relaxed);
         host.gain.Apply(samples, targetVolume.load()); return noErr;
     }
-    void initialize() {
-        device = top.device;
+    void prepareDisplay() {
+        Claw::Perf::Stage timer{"retro Metal initialization"};
         queue = [device newCommandQueue];
         if (!queue) throw std::runtime_error("Metal command submission is unavailable.");
         const auto source = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -120,6 +127,16 @@ struct AppleHost {
         // A tiny 2D blit needs only one queued GPU command. Keeping multiple
         // complete game frames in flight adds latency without useful throughput.
         inFlight = dispatch_semaphore_create(1);
+    }
+    void initialize() {
+        device = top.device;
+        if (dual) bottom.maximumDrawableCount = SecondScreenDrawables;
+        // Display preparation writes only queue/pipeline/inFlight. The future
+        // is joined before starting output, including cleanup on early exits.
+        auto display = Claw::Boot::PrepareDisplay(true, os_proc_available_memory(), [this] {
+            @autoreleasepool { prepareDisplay(); }
+        });
+        Claw::Perf::Stage timer{"retro audio initialization"};
         AudioComponentDescription component{};
         component.componentType = kAudioUnitType_Output; component.componentSubType = kAudioUnitSubType_RemoteIO;
         component.componentManufacturer = kAudioUnitManufacturer_Apple;
@@ -135,6 +152,8 @@ struct AppleHost {
         const AURenderCallbackStruct callback{audioCallback, this};
         require(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback)), "install callback");
         require(AudioUnitInitialize(unit), "initialize output");
+        timer.Next("retro display join and output start");
+        display.get();
         require(AudioOutputUnitStart(unit), "start output");
         audioThread = std::thread([this] { produceAudio(); });
         videoThread = std::thread([this] { produceVideo(); });
@@ -207,6 +226,7 @@ struct AppleHost {
             [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
                 if (!session->paused() && session->epoch() == epoch) {
                     session->presentation.record(presented.presentedTime, epoch);
+                    if (presented.presentedTime > 0) Claw::frameIntervals.Record(presented.presentedTime);
                     session->displayQueueMS.store(sourceAge + std::max(0.0, presented.presentedTime - submitted) * 1000,
                                                   std::memory_order_relaxed);
                 }
@@ -218,10 +238,12 @@ struct AppleHost {
         return true;
     }
     void renderFrame(id<CAMetalDrawable> drawable) {
-        if (!drawable || stopped.load() || core->paused() || !core->running()) return;
-        // Sample the latest frame at the display callback, after the system
-        // supplies a drawable; never wait on the core or a busy GPU here.
-        const auto picture = core->frame();
+        std::scoped_lock lock{presentationMutex};
+        if (presentationSuspended || resetDisplayLink.load() || !drawable || stopped.load() ||
+            core->paused() || !core->running()) return;
+        // Choose a frame at the display callback, after the system supplies a
+        // drawable; never wait on the core or a busy GPU here.
+        const auto picture = core->frameToPresent(presentedSequence);
         if (!picture || picture->sequence == presentedSequence) return;
         if (dispatch_semaphore_wait(inFlight, DISPATCH_TIME_NOW)) return;
         struct Permit {
@@ -246,20 +268,41 @@ struct AppleHost {
         if (!draw(top, texture, commands, (vector_float4){0, 0, 1, dual ? 0.5f : 1}, drawable, age)) return;
         if (dual) draw(bottom, texture, commands, (vector_float4){0, 0.5f, 1, 0.5f}, nil, age);
         const auto semaphore = inFlight;
-        [commands addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(semaphore); }];
+        [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (done.status == MTLCommandBufferStatusCompleted)
+                Claw::Perf::frames.GPU(done.GPUStartTime, done.GPUEndTime);
+            dispatch_semaphore_signal(semaphore);
+        }];
         [commands commit]; permit.submitted = true; presentedSequence = picture->sequence;
+    }
+    void suspendPresentation(bool value) {
+        std::scoped_lock lock{presentationMutex};
+        presentationSuspended = value;
+        if (value) {
+            dispatch_semaphore_wait(inFlight, DISPATCH_TIME_FOREVER);
+            dispatch_semaphore_signal(inFlight);
+        } else {
+            presentedSequence = 0;
+            resetDisplayLink.store(true);
+            std::scoped_lock loop_lock{renderLoopMutex};
+            if (renderLoop) CFRunLoopStop(renderLoop);
+        }
+    }
+    void wakeRenderLoop() {
+        std::lock_guard lock(renderLoopMutex);
+        if (renderLoop) CFRunLoopStop(renderLoop);
     }
     void produceVideo() noexcept {
         pthread_setname_np("ClawRetroVideo");
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         @autoreleasepool {
             auto* target = [ClawRetroDisplayTarget new];
-            auto* link = [[CAMetalDisplayLink alloc] initWithMetalLayer:top];
-            link.preferredFrameLatency = 1;
-            link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
-            link.paused = NO;
             target.update = ^(CAMetalDisplayLink* display, CAMetalDisplayLinkUpdate* update) {
                 if (stopped.load()) return;
+                if (core->paused() || presentationSuspended) {
+                    display.paused = YES;
+                    return;
+                }
                 const auto requested_heat = Claw::mobile_requested_thermal_state.load(std::memory_order_relaxed);
                 if (requested_heat >= 2 || Claw::MobileThermallyLimited()) {
                     Claw::mobile_applied_thermal_state.store(thermal.Observe(requested_heat,
@@ -268,21 +311,39 @@ struct AppleHost {
                 const auto hz = DisplayTargetHz(core->paused(),
                     Claw::mobile_applied_thermal_state.load(std::memory_order_relaxed));
                 if (display.preferredFrameRateRange.preferred != hz)
-                    display.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, hz);
+                    display.preferredFrameRateRange = CAFrameRateRangeMake(DisplayMinimumHz(hz), 60, hz);
                 @autoreleasepool {
                     try { renderFrame(update.drawable); }
                     catch (...) { core->requestStop(); }
                 }
             };
-            link.delegate = target;
-            [link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+            const auto make_link = [this, target] {
+                auto* link = [[CAMetalDisplayLink alloc] initWithMetalLayer:top];
+                link.preferredFrameLatency = 1;
+                link.preferredFrameRateRange = CAFrameRateRangeMake(DisplayMinimumHz(60), 60, 60);
+                link.paused = core->paused() || presentationSuspended;
+                link.delegate = target;
+                [link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+                return link;
+            };
+            auto* link = make_link();
             {
                 std::lock_guard lock(renderLoopMutex);
                 renderLoop = CFRunLoopGetCurrent(); CFRetain(renderLoop);
             }
             // Timeout is a shutdown fallback if Stop arrives just before the
             // run loop starts. Active callbacks are driven by the display.
-            while (!stopped.load()) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
+            while (!stopped.load()) {
+                if (resetDisplayLink.exchange(false)) {
+                    [link invalidate];
+                    link = make_link();
+                }
+                const BOOL shouldPause = core->paused() || presentationSuspended;
+                if (link.paused != shouldPause) {
+                    link.paused = shouldPause;
+                }
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
+            }
             [link invalidate]; target.update = nil;
             {
                 std::lock_guard lock(renderLoopMutex);
@@ -314,6 +375,7 @@ template<class F> void withCore(F task) { if (const auto core = std::atomic_load
 }
 int ClawRetroLoad(int core, uint64_t title, const char* rom, const char* directory, void* top, void* bottom) {
     ClawRetroStop();
+    Claw::Perf::frames.Reset();
     Claw::ResetMobileThermal();
     try {
         if (!rom || !directory || !top || !bottom || core < 1 || core > 3) throw std::runtime_error("Invalid emulator launch parameters.");
@@ -337,15 +399,95 @@ int ClawRetroLoad(int core, uint64_t title, const char* rom, const char* directo
 }
 void ClawRetroStop() { host.reset(); if (auto value = std::atomic_exchange(&current, std::shared_ptr<Runtime>{})) value->stop(); }
 void ClawRetroRequestStop() { withCore([](auto& c) { c.requestStop(); }); }
-void ClawRetroPause(bool value) { withCore([=](auto& c) { c.pause(value); }); }
+void ClawRetroPause(bool value) {
+    withCore([=](auto& c) { c.pause(value); });
+    if (host) host->wakeRenderLoop();
+}
+// The frontend serializes this call with load and stop on its session queue.
+void ClawRetroSetPresentationSuspended(bool suspended) {
+    if (host) host->suspendPresentation(suspended);
+}
 void ClawRetroSetSpeed(int value) { withCore([=](auto& c) { c.setSpeed(value); }); }
 void ClawRetroSetVolume(float value) { targetVolume.store(std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.f); }
 void ClawRetroButton(int key, bool pressed) { withCore([=](auto& c) { c.button(static_cast<unsigned>(key), pressed); }); }
 void ClawRetroAnalog(float x, float y) { withCore([=](auto& c) { c.analog(x, y); }); }
 void ClawRetroTouch(float x, float y, bool down) { withCore([=](auto& c) { c.touch(x, y, down); }); }
 bool ClawRetroState(int slot, bool restore) { const auto c = std::atomic_load(&current); return c && c->state(slot, restore); }
+void ClawRetroBlockStateLoading() { if (const auto c = std::atomic_load(&current)) c->blockStateLoading(); }
 int ClawRetroStateStatus() { const auto c = std::atomic_load(&current); return c ? c->stateStatus() : -1; }
 bool ClawRetroIsRunning() { const auto c = std::atomic_load(&current); return c && c->running(); }
+bool ClawRetroMemoryReady() { const auto c = std::atomic_load(&current); return c && c->isMemoryReady(); }
+namespace {
+void (*g_raOnFrame)(void) = nullptr;
+void (*g_raOnIdle)(void) = nullptr;
+void (*g_raOnReset)(void) = nullptr;
+bool (*g_raSerialize)(uint8_t**, size_t*, void (**)(void*)) = nullptr;
+bool (*g_raDeserialize)(const uint8_t*, size_t) = nullptr;
+std::mutex g_raHookMutex;
+
+void BridgeOnFrame() noexcept { if (g_raOnFrame) g_raOnFrame(); }
+void BridgeOnIdle() noexcept { if (g_raOnIdle) g_raOnIdle(); }
+void BridgeOnReset() noexcept { if (g_raOnReset) g_raOnReset(); }
+bool BridgeSerialize(std::vector<std::uint8_t>& out) noexcept {
+    if (!g_raSerialize) return false;
+    uint8_t* ptr = nullptr;
+    size_t sz = 0;
+    void (*freeFn)(void*) = nullptr;
+    if (!g_raSerialize(&ptr, &sz, &freeFn) || !ptr || sz == 0) return false;
+    out.assign(ptr, ptr + sz);
+    if (freeFn) freeFn(ptr);
+    return true;
+}
+bool BridgeDeserialize(const std::uint8_t* data, std::size_t size) noexcept {
+    return g_raDeserialize && data && size > 0 && g_raDeserialize(data, size);
+}
+}
+bool ClawRetroSnapshotMemory(ClawRetroMemSnapshot* outSnapshot) {
+    if (!outSnapshot) return false;
+    const auto c = std::atomic_load(&current);
+    if (!c || !c->isMemoryReady()) return false;
+    const auto snap = c->memorySnapshot();
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(snap.descriptors.size(), 64));
+    outSnapshot->descriptorCount = count;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& src = snap.descriptors[i];
+        outSnapshot->descriptors[i] = {
+            src.ptr,
+            static_cast<uint64_t>(src.start),
+            static_cast<uint64_t>(src.select),
+            static_cast<uint64_t>(src.disconnect),
+            src.len,
+            src.offset,
+        };
+    }
+    outSnapshot->systemRAM = snap.systemRAM;
+    outSnapshot->systemRAMSize = snap.systemRAMSize;
+    outSnapshot->saveRAM = snap.saveRAM;
+    outSnapshot->saveRAMSize = snap.saveRAMSize;
+    outSnapshot->videoRAM = snap.videoRAM;
+    outSnapshot->videoRAMSize = snap.videoRAMSize;
+    return true;
+}
+void ClawRetroRegisterAchievementCallbacks(
+    void (*onFrame)(void),
+    void (*onIdle)(void),
+    void (*onReset)(void),
+    bool (*serializeProgress)(uint8_t** outBytes, size_t* outSize, void (**freeFunc)(void*)),
+    bool (*deserializeProgress)(const uint8_t* bytes, size_t size)) {
+    std::lock_guard lock(g_raHookMutex);
+    g_raOnFrame = onFrame;
+    g_raOnIdle = onIdle;
+    g_raOnReset = onReset;
+    g_raSerialize = serializeProgress;
+    g_raDeserialize = deserializeProgress;
+    Runtime::setAchievementsHooks({
+        onFrame ? BridgeOnFrame : nullptr,
+        onIdle ? BridgeOnIdle : nullptr,
+        onReset ? BridgeOnReset : nullptr,
+        serializeProgress ? BridgeSerialize : nullptr,
+        deserializeProgress ? BridgeDeserialize : nullptr,
+    });
+}
 double ClawRetroFPS() {
     const auto c = std::atomic_load(&current);
     return c ? c->presentation.sample(CACurrentMediaTime()).fps : 0;

@@ -32,6 +32,7 @@
 #include "MobileThermal.hpp"
 #if CLAW_ENABLE_METALFX
 #include "SpatialUpscaleConfig.hpp"
+#include "DisplayTelemetry.hpp"
 #endif
 #if defined(__APPLE__) && !defined(HAVE_LIBRETRO)
 #include "common/apple_utils.h"
@@ -284,8 +285,9 @@ Frame* RendererVulkan::PrepareWindowFrame(PresentWindow& window,
     }
     if (!Settings::values.use_skip_duplicate_frames.GetValue() ||
         Core::PerfStats::game_frames_updated || frame_source_changed ||
-        Claw::restore_presentation.AwaitingFrames()) {
+        Claw::restore_presentation.AwaitingFrames() || window.NeedsPresentationRetry()) {
         Frame* frame = window.GetRenderFrame();
+        if (!frame) return nullptr;
 
         if (layout.width != frame->width || layout.height != frame->height ||
             frame->thermal_limited != thermal_limited) {
@@ -1182,19 +1184,24 @@ void RendererVulkan::DrawCursor(const Layout::FramebufferLayout& layout) {
 }
 
 void RendererVulkan::SwapBuffers() {
-#if CLAW_ENABLE_METALFX
-    // Apply a failed optional upscaler's fallback on the emulation thread, never
-    // mutate core settings from a Metal completion callback.
-    if (Claw::SpatialUpscaleStatus() == -1)
-        Settings::values.resolution_factor.SetValue(4);
-#endif
     system.perf_stats->StartSwap();
+#if CLAW_ENABLE_METALFX
+    Claw::displayTelemetry.game.AdvanceLCD();
+#endif
     screenRendered = false;
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     const bool critical_heat = Claw::mobile_applied_thermal_state.load(std::memory_order_relaxed) >= 3;
-    if (Settings::values.frame_limit.GetValue() == 400.0 || critical_heat) {
+    const bool accelerated = Settings::values.frame_limit.GetValue() > 100.0;
+    if (accelerated || critical_heat) {
+        // A saturated fast-forward surface must not turn retries into
+        // uncapped presents. Keep restore and critical thermal recovery urgent.
+        const bool urgent_present = Claw::restore_presentation.AwaitingFrames() ||
+            (critical_heat && (main_present_window.NeedsPresentationRetry() ||
+             (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows &&
+              secondary_present_window_ptr && secondary_present_window_ptr->NeedsPresentationRetry())));
         if (!fast_forward_present.Due(Claw::FastForwardPresentation::Clock::now(),
-                                      IsScreenshotPending(), critical_heat ? 30 : 60)) {
+                                      IsScreenshotPending() || urgent_present,
+                                      critical_heat ? 30 : 60)) {
             // Omit only the intermediate host presentation. Submit all guest
             // GPU commands without a device-completion wait, keep cache/timing
             // bookkeeping, and acquire/reset no presentation slots or fences.
@@ -1299,7 +1306,8 @@ void RendererVulkan::SwapBuffers() {
             !Settings::values.swap_screen.GetValue() &&
             !render_window.GetCursorInfo().visible && !IsScreenshotPending();
         skipped_bottom = can_cache_bottom && screen_infos[2].image_view == last_bottom_view &&
-                         bottom_presentation_gate.CanSkip(pending_bottom_key);
+                         bottom_presentation_gate.CanSkip(pending_bottom_key) &&
+                         !secondary_present_window_ptr->NeedsPresentationRetry();
         if (!can_cache_bottom) bottom_presentation_gate.Invalidate();
         if (!skipped_bottom) {
             secondary_frame = PrepareWindowFrame(*secondary_present_window_ptr, secondary_layout, false);
@@ -1350,7 +1358,25 @@ void RendererVulkan::SwapBuffers() {
 #endif
     }
     if (!screenRendered) {
-        scheduler.Finish();
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        bool async_flush = accelerated;
+#if CLAW_ENABLE_METALFX
+        // Only a repeated LCD scanout may omit the synchronous GPU drain.
+        // Real surfaces retain the normal acquire, fence and restore paths.
+        async_flush |= !main_frame && !secondary_frame && !Claw::MobileThermallyLimited() &&
+                       !Claw::mobile_external_presentation.load() &&
+                       !Claw::restore_presentation.AwaitingFrames() &&
+                       Claw::displayTelemetry.LowRateActive(Claw::DisplayNow());
+#endif
+        if (async_flush) {
+            // A duplicate LCD frame also needs no synchronous GPU drain.
+            renderpass_cache.EndRendering();
+            scheduler.Flush();
+        } else
+#endif
+        {
+            scheduler.Finish();
+        }
     }
 
     system.perf_stats->EndSwap();
@@ -1716,13 +1742,17 @@ void RendererVulkan::InvalidatePresentationCache() {
 void RendererVulkan::PrepareStateRestore() {
     rasterizer.WaitBackgroundDiskResources();
     rasterizer.WaitShaderResources();
+    WaitForPresentationIdle();
+    InvalidatePresentationCache();
+}
+
+void RendererVulkan::WaitForPresentationIdle() {
     scheduler.Finish();
     main_present_window.WaitPresent();
     if (secondary_present_window_ptr) secondary_present_window_ptr->WaitPresent();
     // Also drains Vulkan submissions waiting on MetalFX's shared events.
     // A one-time restore boundary, not a per-frame queue-idle operation.
     instance.GetDevice().waitIdle();
-    InvalidatePresentationCache();
 }
 
 } // namespace Vulkan

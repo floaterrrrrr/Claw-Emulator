@@ -12,7 +12,14 @@ fi
 "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -pthread -INative -IThirdParty/Cytrus/include \
     Tests/async_state_tests.cpp "${task_state_platform[@]}" -o "$task_states_dir/state-worker-tests"
 "$task_states_dir/state-worker-tests"
+"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -pthread -INative \
+    Tests/parallel_boot_tests.cpp -o "$task_states_dir/parallel-boot"
+"$task_states_dir/parallel-boot"
 if command -v swiftc >/dev/null; then
+    swiftc -module-cache-path "$task_states_dir/modules" -warnings-as-errors -parse-as-library \
+        App/ParallelLoader/ParallelGameLoader.swift Tests/parallel_game_loader_tests.swift \
+        -o "$task_states_dir/parallel-loader"
+    "$task_states_dir/parallel-loader"
     swiftc -module-cache-path "$task_states_dir/modules" -warnings-as-errors -parse-as-library \
         App/SaveStateStore.swift Tests/save_state_store_tests.swift \
         -o "$task_states_dir/store"

@@ -66,5 +66,24 @@ int main(int argc, char** argv) {
         core.stop();
     }
     assert(read(battery) == validRAM && read(rtc) == oldRTC);
+    // Hardcore Mode: saving still works, but a restore is never queued. This
+    // core would reject (and stop on) any restore that actually reached it.
+    {
+        ClawRetro::Runtime core(config()); core.start();
+        core.blockStateLoading(); assert(core.stateLoadingBlocked());
+        assert(core.state(1, false));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (core.stateStatus() == 1 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(core.stateStatus() == 2);
+        for (int slot = 1; slot <= 11; ++slot) assert(!core.state(slot, true));
+        assert(core.stateStatus() == 2 && core.running());
+        core.stop();
+    }
+    // A clean stop writes the whole buffer. The seeded bytes survive, which a
+    // restore reaching this core would have zeroed.
+    const auto kept = read(battery);
+    assert(kept.size() == 131072 && std::equal(validRAM.begin(), validRAM.end(), kept.begin()));
+    assert(read(rtc) == oldRTC);
     std::cout << "PASS: failed size/AV/RTC startup and partial restore preserve battery bytes; valid startup persists; option support probes\n";
 }

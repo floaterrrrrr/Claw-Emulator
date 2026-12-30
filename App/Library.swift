@@ -72,11 +72,26 @@ enum DiskStore {
     static var gamesDirectory: URL { documents.appendingPathComponent("Games", isDirectory: true) }
     static var coreDirectory: URL { documents.appendingPathComponent("EmulationData", isDirectory: true) }
     static var coverDirectory: URL { documents.appendingPathComponent("Covers", isDirectory: true) }
+    static var autoCoverDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Covers/Auto", isDirectory: true)
+    }
+    static var coverIndexDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Covers/Index", isDirectory: true)
+    }
     static var index: URL { documents.appendingPathComponent("library.json") }
 
     static func prepare() throws {
-        for directory in [gamesDirectory, coverDirectory, coreDirectory, coreDirectory.appendingPathComponent("sysdata") ] {
+        for directory in [gamesDirectory, coverDirectory, autoCoverDirectory, coverIndexDirectory,
+                          coreDirectory, coreDirectory.appendingPathComponent("sysdata")] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        for cacheDir in [autoCoverDirectory, coverIndexDirectory] {
+            var excluded = cacheDir
+            try excluded.setResourceValues(values)
         }
     }
 
@@ -183,10 +198,15 @@ enum DiskStore {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
-        return Game(id: id, name: source.deletingPathExtension().lastPathComponent, fileName: fileName,
-                    titleID: system == .threeDS ? (try? GameFileIdentity.titleID(at: destination)) : system.saveIdentity(for: id),
-                    coverFile: system == .threeDS ? CoverImporter.embeddedIcon(from: destination, gameID: id) : nil,
-                    system: system)
+        var created = Game(id: id, name: source.deletingPathExtension().lastPathComponent, fileName: fileName,
+                           titleID: system == .threeDS ? (try? GameFileIdentity.titleID(at: destination)) : system.saveIdentity(for: id),
+                           embeddedTitle: system.dualScreen ? (try? GameFileIdentity.embeddedTitle(at: destination)) : nil,
+                           system: system)
+        if let extracted = CoverImporter.autoCover(for: created) {
+            created.autoCoverFile = extracted.file
+            created.accentRGB = extracted.accentRGB
+        }
+        return created
     }
 
     private static func fileProviderError(_ error: Error) -> Error {
@@ -298,7 +318,9 @@ enum DiskStore {
             }
             return Game(id: imported.id, name: source.deletingPathExtension().lastPathComponent,
                         fileName: imported.fileName, titleID: imported.titleID,
-                        coverFile: imported.coverFile, system: imported.system)
+                        coverFile: imported.coverFile, autoCoverFile: imported.autoCoverFile,
+                        embeddedTitle: imported.embeddedTitle,
+                        accentRGB: imported.accentRGB, system: imported.system)
         }
         guard let system = GameSystem.identify(extension: ext) else {
             throw CocoaError(.fileReadCorruptFile)
@@ -319,10 +341,15 @@ enum DiskStore {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
-        return Game(id: id, name: source.deletingPathExtension().lastPathComponent, fileName: fileName,
-                    titleID: system == .threeDS ? (try? GameFileIdentity.titleID(at: destination)) : system.saveIdentity(for: id),
-                    coverFile: system == .threeDS ? CoverImporter.embeddedIcon(from: destination, gameID: id) : nil,
-                    system: system)
+        var created = Game(id: id, name: source.deletingPathExtension().lastPathComponent, fileName: fileName,
+                           titleID: system == .threeDS ? (try? GameFileIdentity.titleID(at: destination)) : system.saveIdentity(for: id),
+                           embeddedTitle: system.dualScreen ? (try? GameFileIdentity.embeddedTitle(at: destination)) : nil,
+                           system: system)
+        if let extracted = CoverImporter.autoCover(for: created) {
+            created.autoCoverFile = extracted.file
+            created.accentRGB = extracted.accentRGB
+        }
+        return created
     }
 
     static func importKeys(from source: URL) throws {
@@ -349,10 +376,23 @@ enum DiskStore {
         try data.write(to: coreDirectory.appendingPathComponent("sysdata/keys.txt"), options: .atomic)
     }
 
+    /// Deletes finished, cancelled or interrupted backup copies. The saves
+    /// themselves are in Documents and are never touched.
+    static func removeSaveExports() {
+        let folder = FileManager.default.temporaryDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix(saveExportPrefix) && file.pathExtension == "zip" {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private static let saveExportPrefix = "Claw-Saves-"
     static func exportSaves() throws -> URL {
+        // An AirDropped backup is kept after sharing, so copies must not add up.
+        removeSaveExports()
         try prepare()
         let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Claw-Saves-\(UUID().uuidString).zip")
+            .appendingPathComponent("\(saveExportPrefix)\(UUID().uuidString).zip")
         let coordinator = NSFileCoordinator()
         var coordinationError: NSError?
         var copyError: Error?
@@ -418,8 +458,37 @@ enum DiskStore {
                     value.titleID = value.platform == .threeDS ? (try? GameFileIdentity.titleID(at: value.url))
                         : value.platform.saveIdentity(for: value.id)
                 }
-                if value.coverFile == nil && value.coverRemoved != true && value.platform == .threeDS {
-                    value.coverFile = CoverImporter.embeddedIcon(from: value.url, gameID: value.id)
+                if value.embeddedTitle == nil && value.platform.dualScreen {
+                    value.embeddedTitle = try? GameFileIdentity.embeddedTitle(at: value.url)
+                }
+                if let legacyName = value.coverFile, legacyName.hasSuffix("-icon.png") {
+                    let oldURL = DiskStore.coverDirectory.appendingPathComponent(legacyName)
+                    let newURL = DiskStore.autoCoverDirectory.appendingPathComponent(legacyName)
+                    if FileManager.default.fileExists(atPath: oldURL.path) {
+                        try? DiskStore.prepare()
+                        if !FileManager.default.fileExists(atPath: newURL.path) {
+                            try? FileManager.default.moveItem(at: oldURL, to: newURL)
+                        } else {
+                            try? FileManager.default.removeItem(at: oldURL)
+                        }
+                        value.autoCoverFile = legacyName
+                        value.coverFile = nil
+                    }
+                }
+                if value.coverRemoved != true {
+                    let existingAuto = value.autoCoverFile.map { DiskStore.autoCoverDirectory.appendingPathComponent($0) }
+                    let hasAutoOnDisk = existingAuto.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                    if !hasAutoOnDisk, let extracted = CoverImporter.autoCover(for: value) {
+                        value.autoCoverFile = extracted.file
+                        if value.accentRGB == nil { value.accentRGB = extracted.accentRGB }
+                    }
+                    if value.accentRGB == nil {
+                        if let coverName = value.coverFile {
+                            value.accentRGB = CoverImporter.accentRGB(at: DiskStore.coverDirectory.appendingPathComponent(coverName))
+                        } else if let autoName = value.autoCoverFile {
+                            value.accentRGB = CoverImporter.accentRGB(at: DiskStore.autoCoverDirectory.appendingPathComponent(autoName))
+                        }
+                    }
                 }
                 return value
             }
@@ -447,6 +516,29 @@ enum DiskStore {
         } catch { self.error = error.localizedDescription; return false }
     }
 
+    func applyAutoCovers(_ updates: [(id: UUID, file: String, accentRGB: UInt32?, clearRemoved: Bool)]) async {
+        guard !updates.isEmpty, await beginMutation() else { return }
+        defer { endMutation() }
+        var updated = games
+        var changed = false
+        for item in updates {
+            guard let index = updated.firstIndex(where: { $0.id == item.id }) else { continue }
+            let isLegacyIcon = updated[index].coverFile?.hasSuffix("-icon.png") == true
+            guard updated[index].coverFile == nil || isLegacyIcon else { continue }
+            if item.clearRemoved { updated[index].coverRemoved = false }
+            guard updated[index].coverRemoved != true else { continue }
+            if isLegacyIcon { updated[index].coverFile = nil }
+            updated[index].autoCoverFile = item.file
+            if let rgb = item.accentRGB { updated[index].accentRGB = rgb }
+            changed = true
+        }
+        guard changed else { return }
+        do {
+            try await Task.detached(priority: .utility) { try DiskStore.saveLibrary(updated) }.value
+            games = updated
+        } catch { self.error = error.localizedDescription }
+    }
+
     @discardableResult
     func delete(id: UUID) async -> Bool {
         guard await beginMutation() else { return false }
@@ -468,10 +560,18 @@ enum DiskStore {
             }.value
             games = remaining
             notice = "ROM deleted. Save data and snapshots were kept."
-            if let coverName = game.coverFile, !remaining.contains(where: { $0.coverFile == coverName }),
-               !coverName.contains("/"), !coverName.contains("\\"), coverName != ".", coverName != ".." {
+            for (coverName, directory, isShared) in [
+                (game.coverFile, DiskStore.coverDirectory,
+                 game.coverFile.map { name in remaining.contains { $0.coverFile == name } } ?? false),
+                (game.autoCoverFile, DiskStore.autoCoverDirectory,
+                 game.autoCoverFile.map { name in remaining.contains { $0.autoCoverFile == name } } ?? false)
+            ] {
+                guard let coverName, !isShared,
+                      !coverName.contains("/"), !coverName.contains("\\"), coverName != ".", coverName != ".." else {
+                    continue
+                }
                 _ = await Task.detached(priority: .utility) {
-                    let url = DiskStore.coverDirectory.appendingPathComponent(coverName)
+                    let url = directory.appendingPathComponent(coverName)
                     if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
                        values.isRegularFile == true, values.isSymbolicLink != true {
                         try? FileManager.default.removeItem(at: url)

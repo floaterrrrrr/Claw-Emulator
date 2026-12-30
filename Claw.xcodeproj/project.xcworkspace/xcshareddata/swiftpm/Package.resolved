@@ -1,5 +1,4 @@
 {
-  "originHash" : "511a4ef82506e8770d7ddbb004240b5c42bd82024f3e3a2f9f84485370e1b294",
   "pins" : [
     {
       "identity" : "openssl",
@@ -16,7 +15,15 @@
       "state" : {
         "revision" : "c69ff6acb4df788885cc4865d46e1a442e6f50a5"
       }
+    },
+    {
+      "identity" : "rcheevos",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/RetroAchievements/rcheevos",
+      "state" : {
+        "revision" : "1433173220a7eaede6a9ed7a18e94117be1821e0"
+      }
     }
   ],
-  "version" : 3
+  "version" : 2
 }

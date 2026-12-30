@@ -45,6 +45,9 @@ enum DiskStore {
     static let fixture = LibraryDiskFixture()
     static let gamesDirectory = URL(fileURLWithPath: "/tmp")
     static let coverDirectory = gamesDirectory
+    static let autoCoverDirectory = gamesDirectory
+    static let coverIndexDirectory = gamesDirectory
+    static func prepare() throws {}
     static func readLibrary() throws -> [Game] { try fixture.read() }
     static func saveLibrary(_ games: [Game]) throws { try fixture.save(games) }
     static func deleteGameFile(_ game: Game) throws {
@@ -58,8 +61,15 @@ enum DiskStore {
         throw CocoaError(.fileReadUnknown)
     }
 }
-enum GameFileIdentity { static func titleID(at: URL) throws -> UInt64 { 100 } }
-enum CoverImporter { static func embeddedIcon(from: URL, gameID: UUID) -> String? { "embedded.png" } }
+enum GameFileIdentity {
+    static func titleID(at: URL) throws -> UInt64 { 100 }
+    static func embeddedTitle(at: URL) throws -> String? { nil }
+}
+enum CoverImporter {
+    static func embeddedIcon(from: URL, gameID: UUID) -> String? { "embedded.png" }
+    static func autoCover(for game: Game) -> (file: String, accentRGB: UInt32?)? { ("embedded.png", nil) }
+    static func accentRGB(at url: URL) -> UInt32? { nil }
+}
 @main enum LibraryEditTests {
     @MainActor static func main() async throws {
         let game = Game(id: UUID(), name: "Fixture", fileName: "game.gba", system: .gba)
@@ -82,8 +92,13 @@ enum CoverImporter { static func embeddedIcon(from: URL, gameID: UUID) -> String
         DiskStore.fixture.lock.withLock { DiskStore.fixture.failWrite = false }
         let removed = await library.update(id: game.id) { $0.coverFile = nil; $0.coverRemoved = true }
         precondition(removed)
+        await library.applyAutoCovers([(id: game.id, file: "ignored.jpg", accentRGB: nil, clearRemoved: false)])
+        precondition(library.games[0].autoCoverFile != "ignored.jpg")
+        await library.applyAutoCovers([(id: game.id, file: "boxart.jpg", accentRGB: 0x112233, clearRemoved: true)])
+        precondition(library.games[0].autoCoverFile == "boxart.jpg" && library.games[0].accentRGB == 0x112233)
         let reopened = Library()
-        precondition(reopened.games[0].coverURL == nil && reopened.games[0].coverRemoved == true)
+        precondition(reopened.games[0].coverURL == nil && reopened.games[0].coverRemoved == false &&
+                     reopened.games[0].autoCoverFile == "boxart.jpg")
         DiskStore.fixture.lock.withLock { DiskStore.fixture.failWrite = true }
         let failedWriteDelete = await library.delete(id: game.id)
         precondition(!failedWriteDelete && library.games.count == 1)

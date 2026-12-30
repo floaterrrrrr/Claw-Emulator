@@ -45,7 +45,7 @@ struct SkinSettingsView: View {
                             Image(systemName: "chevron.left").frame(width: 44, height: 44).consoleGlass()
                         }.accessibilityLabel("Back").buttonStyle(ConsolePressStyle())
                     }
-                    ConsolePageHeading(title: "Skins", subtitle: "Your controls, in every orientation.", symbol: "gamecontroller.fill")
+                    ConsolePageHeading(title: "Skins", subtitle: "Your controls, in every orientation.", symbol: "tshirt.fill")
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("SYSTEM").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -61,6 +61,9 @@ struct SkinSettingsView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
                                          count: orientation == "landscape" || typeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
                     choice(id: "obsidian", name: "Obsidian", preview: nil)
+                    if system == .threeDS {
+                        choice(id: ControllerSkinLayout.minimalFloatingID, name: "Minimal Floating", preview: nil)
+                    }
                     ForEach(skins.filter { $0.compatible(with: system) && $0.variant(orientation: orientation, edgeToEdge: true) != nil }) { skin in
                         choice(id: skin.id, name: skin.name, preview: skin)
                             .contextMenu {
@@ -74,6 +77,8 @@ struct SkinSettingsView: View {
                         VStack(spacing: 10) {
                             Image(systemName: "plus.circle").font(.title)
                             Text("Import skin").font(.subheadline.weight(.medium))
+                            Text(".deltaskin or .manicskin").font(.caption).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                         }.foregroundStyle(accent).frame(maxWidth: .infinity, minHeight: orientation == "portrait" ? 270 : 160)
                             .background(ClawPalette.subtleFill, in: RoundedRectangle(cornerRadius: 18))
                             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(accent.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [5, 5])))
@@ -114,7 +119,7 @@ struct SkinSettingsView: View {
                 }.clawCard()
                 Text("A skin changes artwork and control positions. Your emulator, game saves and graphics settings stay the same. Some custom skin actions or animations may not be supported.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }.padding(20)
+            }.padding(showsBack ? 20 : 4)
         }.background { ConsoleBackdrop() }.accessibilityIdentifier("skinBrowser")
             .navigationTitle("Controls & skins").navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
@@ -141,7 +146,7 @@ struct SkinSettingsView: View {
             .onChange(of: orientation) { _, _ in refreshSelection() }
             .onChange(of: gameID) { _, _ in refreshSelection() }
             .fileImporter(isPresented: $importing,
-                          allowedContentTypes: [.data]) { result in
+                          allowedContentTypes: ImportedSkin.packageExtensions.compactMap { UTType(filenameExtension: $0) } + [.data]) { result in
                 switch result {
                 case .success(let url): Task { await importSkin(url) }
                 case .failure(let failure): error = failure.localizedDescription
@@ -237,7 +242,9 @@ private struct SkinFullPreview: View {
             }
             SkinPreviewArtwork(id: choice.id, skin: choice.skin, system: system, orientation: orientation)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Text("Preview only. Game screens appear black.").font(.caption).foregroundStyle(.secondary)
+            Text(choice.id == ControllerSkinLayout.minimalFloatingID
+                ? "Gray areas show where the game screens will appear."
+                : "Preview only. Game screens appear black.").font(.caption).foregroundStyle(.secondary)
             Button { onChoose(); dismiss() } label: {
                 Label(isSelected ? "Selected skin" : "Use skin", systemImage: "checkmark")
                     .frame(maxWidth: .infinity)
@@ -300,7 +307,11 @@ private struct SkinPreviewArtwork: View {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 let bounds = CGRect(origin: .zero, size: canvas)
-                if id == "obsidian", let bundled = ControllerSkin.bundled,
+                if id == ControllerSkinLayout.minimalFloatingID,
+                   let layout = ControllerSkinLayout.minimalFloating(in: bounds) {
+                    bitmap = SkinArtworkSnapshot.image(skin: nil, layout: layout, opacity: 1,
+                        system: system, imported: nil, size: canvas, displayScale: 1, preview: true)
+                } else if id == "obsidian", let bundled = ControllerSkin.bundled,
                    let layout = ControllerSkinLayout.make(skin: bundled, in: bounds,
                        mainAspect: system.aspect, hasSecondScreen: system.dualScreen, hasAnalog: system == .threeDS) {
                     bitmap = SkinArtworkSnapshot.image(skin: bundled, layout: layout, opacity: 1,

@@ -133,6 +133,74 @@ enum DiskStore {
             precondition(accessible.itemWidth == 132 && accessible.itemHeight == 76 && accessible.height == 90)
         }
         precondition(ConsoleSystemBarLayout(width: .nan, largeText: false).itemWidth == 92)
+
+        // BoxArtMatcher & Libretro metadata tests (offline in CI).
+        precondition(GameSystem.threeDS.libretroDirectory == "Nintendo - Nintendo 3DS")
+        precondition(GameSystem.ds.libretroRepoName == "Nintendo_-_Nintendo_DS")
+        precondition(GameSystem.nes.libretroDirectory == "Nintendo - Nintendo Entertainment System")
+        precondition(GameSystem.threeDS.boxArtAspect == 1.12 && GameSystem.nes.boxArtAspect == 0.72)
+        precondition(BoxArtMatcher.sanitizeNoIntroCharacters("A & B: C/D*E?F<G>H\\I|J") == "A _ B_ C_D_E_F_G_H_I_J")
+
+        let index3DS = [
+            "Pokemon X (USA) (En,Ja,Fr,De,Es,It,Ko).png",
+            "Pokemon Y (Japan) (En,Ja,Fr,De,Es,It,Ko).png",
+            "Pokemon Y (Europe) (En,Ja,Fr,De,Es,It,Ko).png",
+            "Pokemon Y (USA) (En,Ja,Fr,De,Es,It,Ko).png",
+            "Pokemon Ultra Sun (USA) (En,Ja,Fr,De,Es,It,Ko,Zh-Hant,Zh-Hans).png",
+            "Kirby - Planet Robobot (Japan).png",
+            "Kirby - Planet Robobot (USA) (Beta).png",
+            "Kirby - Planet Robobot (Europe) (En,Fr,De,Es,It).png",
+            "Kirby - Planet Robobot (USA).png",
+            "Legend of Zelda, The - Ocarina of Time 3D (USA).png",
+            "New Super Mario Bros. 2 (USA).png"
+        ]
+        precondition(BoxArtMatcher.bestMatch(queries: ["Pokémon™ Y (Decrypted) [!]"], in: index3DS)
+            == "Pokemon Y (USA) (En,Ja,Fr,De,Es,It,Ko).png")
+        precondition(BoxArtMatcher.bestMatch(queries: ["Pokemon Y (Europe)"], in: index3DS)
+            == "Pokemon Y (Europe) (En,Ja,Fr,De,Es,It,Ko).png")
+        // Sequel separation: Sun must never fall back to Ultra Sun when Sun is missing from the index.
+        precondition(BoxArtMatcher.bestMatch(queries: ["Pokemon Sun (USA)", "Pokémon Sun"], in: index3DS) == nil)
+        precondition(BoxArtMatcher.bestMatch(queries: ["Pokemon Ultra Sun (USA)"], in: index3DS)
+            == "Pokemon Ultra Sun (USA) (En,Ja,Fr,De,Es,It,Ko,Zh-Hant,Zh-Hans).png")
+        // Sequel separation for numbered sequels & retail preference over Beta/Japan.
+        precondition(BoxArtMatcher.bestMatch(queries: ["New Super Mario Bros. (USA)"], in: index3DS) == nil)
+        precondition(BoxArtMatcher.bestMatch(queries: ["Kirby Planet Robobot"], in: index3DS)
+            == "Kirby - Planet Robobot (USA).png")
+        precondition(BoxArtMatcher.bestMatch(queries: ["Kirby: Planet Robobot (Europe)"], in: index3DS)
+            == "Kirby - Planet Robobot (Europe) (En,Fr,De,Es,It).png")
+        // Article reordering ("The Legend of Zelda" <-> "Legend of Zelda, The") & No-Intro characters.
+        precondition(BoxArtMatcher.bestMatch(queries: ["The Legend of Zelda: Ocarina of Time 3D (USA)"], in: index3DS)
+            == "Legend of Zelda, The - Ocarina of Time 3D (USA).png")
+        let indexDS = [
+            "Mario _ Luigi - Bowser's Inside Story (Europe) (En,Fr,De,Es,It).png",
+            "Mario _ Luigi - Bowser's Inside Story (USA).png",
+            "New Super Mario Bros. (USA).png"
+        ]
+        precondition(BoxArtMatcher.bestMatch(queries: ["Mario & Luigi: Bowser's Inside Story"], in: indexDS)
+            == "Mario _ Luigi - Bowser's Inside Story (USA).png")
+        precondition(BoxArtMatcher.urlEncodedPathComponent("Pokemon Y (USA).png") == "Pokemon%20Y%20%28USA%29.png")
+
+        let htmlIndex = """
+        <a href="Mario%20&amp;%20Luigi%20-%20Bowser&#39;s%20Inside%20Story%20(USA).png">Mario</a>
+        <a href="Pokemon%20Y%20(USA)%20(En,Ja,Fr,De,Es,It,Ko).png">Pokemon Y</a>
+        """
+        let parsedHTML = BoxArtMatcher.parseHTMLDirectoryIndex(htmlIndex)
+        let expectedHTML = [
+            "Mario & Luigi - Bowser's Inside Story (USA).png",
+            "Pokemon Y (USA) (En,Ja,Fr,De,Es,It,Ko).png"
+        ]
+        precondition(parsedHTML == expectedHTML, "HTML index mismatch: actual=\(parsedHTML) expected=\(expectedHTML)")
+        let matchedHTML = BoxArtMatcher.bestMatch(queries: ["Mario & Luigi: Bowser's Inside Story"], in: parsedHTML)!
+        let urls = BoxArtMatcher.libretroBoxArtURLs(system: .ds, filename: matchedHTML)
+        precondition(urls.count == 2, "Expected 2 URLs, got \(urls.count)")
+        precondition(urls.allSatisfy {
+            !$0.absoluteString.contains("%25") && !$0.absoluteString.contains("&amp;")
+        }, "Double-encoded or unescaped URL: \(urls.map(\.absoluteString))")
+        let expectedPrimary = "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%20DS/Named_Boxarts/Mario%20%26%20Luigi%20-%20Bowser%27s%20Inside%20Story%20%28USA%29.png"
+        let expectedFallback = "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_DS/master/Named_Boxarts/Mario%20%26%20Luigi%20-%20Bowser%27s%20Inside%20Story%20%28USA%29.png"
+        precondition(urls[0].absoluteString == expectedPrimary, "Primary URL mismatch: actual=\(urls[0].absoluteString) expected=\(expectedPrimary)")
+        precondition(urls[1].absoluteString == expectedFallback, "Fallback URL mismatch: actual=\(urls[1].absoluteString) expected=\(expectedFallback)")
+
         print("PASS: safe cover title/region matching, sequel separation, clean display names, fixed portrait home geometry with resume/recents")
         print("PASS: old library migration, active-only playtime, duplicate pause/resume, invalid clocks, system/search/favorite filters, stable sorting, playtime persistence, cover lifecycle/memory release, dock dead zones, battery formatting, app icon color policy and unioned duplicate input sources")
     }

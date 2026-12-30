@@ -1,11 +1,11 @@
 Claw Privacy Policy
 
-Effective October 25, 2026
+Effective December 22, 2026
 
-Claw is an iPhone game emulator. No account is required. Claw does not include advertising, analytics, or tracking SDKs, and does not operate a cloud backup or game-upload service.
+Claw is an iPhone game emulator. No account is required to use Claw. Claw does not include advertising, analytics, or tracking SDKs, and the developer does not operate a cloud backup or game-upload service. RetroAchievements sign-in is optional and uses an account with that separate service.
 
 Your files and settings
-Games you import are copied into Claw's app storage. Saves, save states, console files, shader caches, and the game library are stored on your device. Preferences such as graphics, controls, and volume are stored in the app's preferences. Claw does not send these files or preferences to the developer.
+Games you import are copied into Claw's app storage. Saves, save states, console files, shader caches, and the game library are stored on your device. Preferences such as graphics, controls, and volume are stored in the app's preferences. Claw does not send these files or preferences to the developer. If you use RetroAchievements, a short history of recent games and unlocked achievements is also stored in the app's preferences.
 
 Claw reads file information to import and manage files, checks available storage before extracting a game, and uses timers to coordinate emulation, audio, and video. It does not use these APIs to fingerprint your device or send available-storage information off-device.
 
@@ -17,15 +17,23 @@ Backups and sharing
 Imported game copies are excluded from device backup. Other app data may be included in backups managed by iOS according to your device settings. The Export saves and system data action creates an archive, which can include imported console keys. You choose whether and where to share that archive through the iOS share sheet. Review the contents before sharing it.
 
 Networking and links
-Claw displays artwork you choose, an icon embedded in your imported game, or a locally generated badge. It does not look up game titles or download cover artwork. Game files, save data, keys, and preferences are not uploaded to the developer.
+By default, Claw stays offline and displays artwork you choose, an icon or title embedded in your imported game, a save-state screenshot, or a locally generated badge. The optional features below use the network when you turn them on. If you enable Download Box Art Automatically or choose Fetch Box Art, Claw contacts Libretro (thumbnails.libretro.com) and GitHub (libretro-thumbnails) public thumbnail servers directly from your device to download matching retail game box art; no analytics, accounts, or personal identifiers are sent. Game files, save data, keys, and preferences are not uploaded to the developer.
 
 Claw includes no multiplayer interface or developer telemetry service. Its emulator core contains networking services that imported software may use; any such connection is to the destination requested by that software. External source and support links open third-party websites, which have their own privacy practices. Your file providers, backup providers, and share destinations are also governed by their own policies.
+
+Local Wi-Fi Drop
+While the Wi-Fi Drop sheet is open, Claw runs a temporary web server on your local network and announces it to that network as "Claw Wi-Fi Drop", so a browser on another device can send games, skins, or saves directly to your iPhone. The transfer does not pass through the internet or a developer-operated server. Sending a file requires a random pairing code that is included in the address and QR code shown on your iPhone and changes each time you open the sheet. Anyone who has that full address and is on the same network can send files while the sheet is open. The connection is not encrypted, so someone able to monitor the network could see the code and the files being sent. Use it only on networks you trust and close the sheet when you finish.
+
+RetroAchievements (optional)
+RetroAchievements (retroachievements.org) is a separate community service that the developer does not operate. If you sign in, Claw sends your username and password to it once over HTTPS to obtain an API token. Claw does not store your password. The username and token are stored in the iOS Keychain on this device only. While you stay signed in, Claw contacts the service to restore your session and show your account totals.
+
+When RetroAchievements is turned on and you start a supported game, Claw computes a hash of the game file on your device and sends that hash, not the game file, to identify the game. During play Claw sends achievement unlocks, whether Hardcore Mode is on, and periodic activity updates for the current game. Those updates include a Rich Presence description of what you are doing in the game unless you turn Rich Presence off. Claw downloads achievement badge images from the service. Requests include the app version, and the service receives your IP address. RetroAchievements decides what it keeps and what appears on your public profile under its own privacy policy.
 
 Camera and microphone
 Compatible games may request camera or microphone input. Claw asks for the relevant iOS permission before using these features. Input is provided to the emulated game; Claw does not send it to a developer-operated service. You can change permissions in iOS Settings. Any networking performed by imported software follows the destination that software requests.
 
 Deletion
-You can manage Games and EmulationData in Files under On My iPhone > Claw. Deleting the app removes its local container; copies you exported, shared, or backed up elsewhere must be removed separately. There is no Claw account to delete.
+You can manage Games and EmulationData in Files under On My iPhone > Claw. Deleting the app removes its local container; copies you exported, shared, or backed up elsewhere must be removed separately. There is no Claw account to delete. Signing out of RetroAchievements in Claw removes the saved token from the device; to delete that account or its data, contact RetroAchievements.
 
 Support
 Contact: feedback@salamlabs.io

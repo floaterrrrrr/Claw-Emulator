@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <functional>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -200,6 +201,16 @@ public:
         u64 GetIdleTicks() const;
 
         void AddTicks(u64 ticks);
+
+        // Inverse of AddTicks: the first whole guest tick count that
+        // exhausts the current (scaled) timer downcount.
+        u64 GetInstructionBudget() const {
+            if (downcount <= 0)
+                return 0;
+            if (cpu_clock_scale == 1.0)
+                return static_cast<u64>(downcount);
+            return static_cast<u64>(std::ceil(downcount / cpu_clock_scale));
+        }
 
         s64 GetDowncount() const;
 

@@ -31,6 +31,14 @@ public:
 
     void Run() override;
     void Step() override;
+#ifdef FASTINTERP_DIFFERENTIAL_TEST
+    void UseSwitchForTest(bool enabled) {
+        if (use_switch_ != enabled)
+            ClearInstructionCache();
+        use_switch_ = enabled;
+    }
+    bool LastDispatchWasThreaded() const { return last_threaded_; }
+#endif
     void ClearInstructionCache() override;
     void InvalidateCacheRange(u32 start_address, std::size_t length) override;
     void ClearExclusiveState() override;
@@ -53,9 +61,7 @@ public:
     void LoadContext(const ThreadContext& ctx) override;
     void PrepareReschedule() override;
 
-    /// Block execution with chaining does not stop at single-instruction
-    /// boundaries, and the PC is not kept current between memory accesses within
-    /// a block, so watchpoints and memory-exception PCs are not exact.
+    // Chained execution is not a single-instruction watchpoint interface.
     bool HasSingleInstructionBreakAccuracy() override {
         return false;
     }
@@ -64,17 +70,16 @@ protected:
     std::shared_ptr<Memory::PageTable> GetPageTable() const override;
 
 private:
-    /// Execute a single basic block, returns number of instructions executed
-    u64 ExecuteBlock(BasicBlock* block);
+#ifdef FASTINTERP_DIFFERENTIAL_TEST
+    bool use_switch_ = false;
+    bool last_threaded_ = false;
+#endif
+    u64 ExecuteBlock(BasicBlock* block, u64 ticks_remaining);
+    template <bool Threaded>
+    u64 Dispatch(BasicBlock* block, u64 ticks_remaining);
 
-    /// Decode a basic block into a pre-allocated block
-    void DecodeBlockInto(BasicBlock* block, u32 pc);
-
-    /// Fuse the just-decoded compare/test at pc with a following conditional
-    /// branch (ARM also fuses ADD+CMP+Bcc). On success, rewrites inst into a
-    /// fused opcode consuming both instructions and ending the block.
-    bool TryFuseArm(DecodedInst& inst, u32 pc);
-    bool TryFuseThumb(DecodedInst& inst, u32 pc);
+    // A nonzero limit builds an uncached, unfused tail for Step or slice end.
+    void DecodeBlockInto(BasicBlock* block, u32 pc, u64 limit = 0);
 
     /// Decode a single ARM instruction
     void DecodeARM(u32 inst, u32 pc, DecodedInst& out);
@@ -94,9 +99,6 @@ private:
     /// (e.g. ADD Rd, PC, #imm -> Mov #computed; LDR literal -> LdrLit).
     static void FoldPcSources(DecodedInst& inst, u32 pipeline_pc);
 
-    /// Check if a condition passes
-    bool CheckCondition(u8 cond);
-
     /// Log the instruction at pc as unhandled (once per unique encoding)
     void LogUnhandledInstruction(u32 pc);
 
@@ -104,17 +106,13 @@ private:
     u16 ReadMemory16(u32 addr);
     u32 ReadMemory32(u32 addr);
 
-    /// Barrel shifter operations
-    u32 ShiftImm(u32 value, ShiftType type, u8 amount, bool& carry_out);
-    u32 ShiftReg(u32 value, ShiftType type, u8 amount, bool& carry_out);
-    u32 ShiftNoCarry(u32 value, ShiftType type, u8 amount); // Fast path, no carry
-
     /// Reoptimize a hot block (apply additional optimizations after detection)
     void ReoptimizeHotBlock(BasicBlock* block);
 
     Memory::MemorySystem& memory_;
-    InterpreterState state_;
+    InterpreterState context_{};
     BlockCache cache_;
+    CodeTracker code_tracker_;
     std::shared_ptr<Memory::PageTable> page_table_;
 
     // Per-core LDREX/STREX reservation. FastInterp handles exclusives itself

@@ -323,6 +323,7 @@ struct ClawSpeedPicker: View {
 // treatment and horizontal scrolling, with a larger target for larger text.
 struct ConsoleSystemBar: View {
     @Binding var selection: GameSystem?
+    var onConfirm: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let systems: [GameSystem?] = [nil] + GameSystem.allCases.map(Optional.some)
@@ -349,7 +350,17 @@ struct ConsoleSystemBar: View {
                     }
             }
         }.frame(height: typeSize >= .xxLarge ? ConsoleSystemBarLayout.largeTextHeight : ConsoleSystemBarLayout.regularHeight)
+            .consoleHorizontalStepTarget(showsRing: true, action: { onConfirm?() }, onStep: stepSystem)
             .accessibilityIdentifier("consoleSystemBar")
+    }
+    private func stepSystem(_ delta: Int) -> Bool {
+        guard !systems.isEmpty else { return false }
+        let current = systems.firstIndex(where: { $0 == selection }) ?? 0
+        let next = min(max(current + delta, 0), systems.count - 1)
+        if next != current {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { selection = systems[next] }
+        }
+        return true
     }
 }
 struct ConsoleSystemChoice: View {
@@ -456,7 +467,8 @@ struct ConsoleSettingsPage<Content: View>: View {
                         else { Text(closeLabel).font(.caption.weight(.semibold)) }
                     }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
                         .background(ClawPalette.subtleFill, in: Circle())
-                }.buttonStyle(ConsolePressStyle()).accessibilityLabel(closeLabel).accessibilityIdentifier("consoleBack")
+                }.buttonStyle(ConsolePressStyle()).controllerBackAction()
+                    .accessibilityLabel(closeLabel).accessibilityIdentifier("consoleBack")
                 if !typeSize.isAccessibilitySize {
                     Image(systemName: symbol).font(.system(size: 20, weight: .medium))
                         .foregroundStyle(accent).frame(width: 42, height: 42)
@@ -521,6 +533,80 @@ struct ClawSettingsSection<Content: View>: View {
     }
 }
 
+struct ShaderCacheSettings: View {
+    @Binding var enabled: Bool
+    @Environment(\.clawAccent) private var accent
+    @State private var bytes: Int64?
+    @State private var confirming = false
+    @State private var clearing = false
+    @State private var clearFailed = false
+
+    private var footprint: String {
+        guard let bytes else { return "Checking…" }
+        if bytes < 0 { return "Unavailable" }
+        if bytes == 0 { return "Empty" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    var body: some View {
+        ClawSettingsSection(title: "Shader cache") {
+            Toggle(isOn: $enabled) {
+                Text("Predictive Shader Caching")
+            }
+            .tint(accent)
+            .accessibilityIdentifier("predictiveShaderCachingEnabled")
+            .onChange(of: enabled) { _, value in
+                Claw3DSSetPredictiveShaderCaching(value)
+            }
+            Text("Learns and pre-warms shaders per game to reduce stutter. First runs in new areas or effects may still hitch briefly.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Button {
+                confirming = true
+            } label: {
+                HStack {
+                    Label("Clear Shader Cache", systemImage: "trash").foregroundStyle(accent)
+                    Spacer(minLength: 4)
+                    if clearing { ProgressView() }
+                    else { Text(footprint).monospacedDigit().foregroundStyle(.secondary) }
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(clearing || (bytes ?? 0) <= 0)
+            .accessibilityIdentifier("clearShaderCache")
+            .alert("Clear Shader Cache?", isPresented: $confirming) {
+                Button("Clear", role: .destructive) {
+                    clearing = true
+                    Task { await clearShaderCache() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Games and saves stay on your device. Shaders may take longer to load next time.")
+            }
+            if clearFailed {
+                Text("Some files couldn’t be cleared. Try again after closing the game.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            let size = await Task.detached(priority: .utility) { Claw3DSShaderCacheSize() }.value
+            if !Task.isCancelled && !clearing { bytes = size }
+        }
+    }
+
+    @MainActor private func clearShaderCache() async {
+        let result = await Task.detached(priority: .utility) {
+            let removed = Claw3DSClearShaderCache()
+            return (removed, Claw3DSShaderCacheSize())
+        }.value
+        bytes = result.1
+        clearFailed = !result.0 || result.1 != 0
+        clearing = false
+    }
+}
+
 struct ClawSettingsRow: View {
     let title: String
     let symbol: String
@@ -557,6 +643,7 @@ struct ClawSettingsToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Toggle(isOn: configuration.$isOn) { configuration.label }
             .toggleStyle(.switch).tint(accent.clawSelectionFill).frame(minHeight: 44)
+            .consoleFocusTarget { configuration.isOn.toggle() }
     }
 }
 
@@ -576,6 +663,9 @@ struct ClawSettingsSlider: View {
                     .fixedSize().accessibilityHidden(true)
             }
             Slider(value: $value, in: range).accessibilityLabel(title).accessibilityValue(percentage)
+                .consoleAdjustableTarget { step in
+                    value = min(range.upperBound, max(range.lowerBound, value + Double(step) * 0.05))
+                }
         }
     }
 }
@@ -675,7 +765,15 @@ struct ConsoleToggleStyle: ToggleStyle {
             .accessibilityAddTraits(.isButton)
     }
 }
-struct ConsolePressStyle: ButtonStyle {
+struct ConsolePressStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(ConsolePressFeedbackStyle())
+            .consoleFocusTarget { configuration.trigger() }
+    }
+}
+
+private struct ConsolePressFeedbackStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -964,14 +1062,25 @@ struct ConsoleGameActions: View {
     let onCover: (Game) -> Void
     let onRemoveCover: (Game) -> Void
     let onDelete: (Game) -> Void
+    var onPickPhoto: (Game) -> Void = { _ in }
+    var onResetCover: (Game) -> Void = { _ in }
+    var onFetchBoxArt: (Game) -> Void = { _ in }
     @AppStorage("showLibraryPlaytime") private var showPlaytime = true
     var body: some View {
         if showPlaytime { Text("Time played: \(ConsoleCatalog.playtime(game.playedSeconds))") }
         Button(game.favorite == true ? "Remove from favorites" : "Add to favorites", systemImage: "heart") { onFavorite(game) }
-        Button("Choose cover artwork", systemImage: "photo") { onCover(game) }
-        if game.coverFile != nil {
-            Button("Remove cover artwork", systemImage: "trash", role: .destructive) {
-                InterfaceHaptics.warning(); onRemoveCover(game)
+        Menu("Change Artwork", systemImage: "photo") {
+            Button("Fetch Box Art", systemImage: "arrow.down.circle") { onFetchBoxArt(game) }
+            Button("Choose from Photos", systemImage: "photo.on.rectangle") { onPickPhoto(game) }
+            Button("Choose from Files", systemImage: "folder") { onCover(game) }
+            if game.coverFile != nil || game.coverRemoved == true {
+                Button("Reset Artwork", systemImage: "arrow.counterclockwise") { onResetCover(game) }
+            }
+            if game.coverFile != nil || game.autoCoverFile != nil {
+                Divider()
+                Button("Remove Artwork", systemImage: "trash", role: .destructive) {
+                    InterfaceHaptics.warning(); onRemoveCover(game)
+                }
             }
         }
         Divider()

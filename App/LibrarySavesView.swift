@@ -23,6 +23,7 @@ struct LibrarySavesView: View {
     @AppStorage("autosaveEnabled") private var autosave = true
     @AppStorage("autosaveMinutes") private var autosaveMinutes = 5
     @Environment(\.clawAccent) private var accent
+    @ObservedObject private var achievements = RetroAchievementsManager.shared
     private var selected: Game? { games.first { $0.id == selectedID } ?? games.first }
     var body: some View {
         ScrollView {
@@ -56,6 +57,8 @@ struct LibrarySavesView: View {
                 if let game = selected, let title = game.titleID {
                     SaveHistoryView(states: entries, titleID: title, store: store,
                         onLoad: { onLoad(game, $0) }, onDelete: { deleting = $0 },
+                        loadBlockedStatus: achievements.sessionPolicy(for: game.platform).allowsStateLoading
+                            ? nil : RetroAchievementsSessionPolicy.blockedStatus,
                         onUpdate: { values in
                             if selected?.titleID == title { entries = values }
                             onSavesChanged()
@@ -75,7 +78,7 @@ struct LibrarySavesView: View {
             if autosave {
                 ConsoleMinuteStepper(minutes: $autosaveMinutes).clawCard()
             }
-        }.padding(.horizontal, 10).padding(.vertical, 12)
+        }.padding(.horizontal, showsBack ? 10 : 4).padding(.vertical, showsBack ? 12 : 4)
         }.background { ConsoleBackdrop() }
             .tint(accent)
             .toggleStyle(ConsoleToggleStyle())

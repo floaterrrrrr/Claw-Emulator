@@ -74,3 +74,18 @@ python3 Scripts/build-retro-cores.py --platform all
 if [[ "${1:-}" != --dependencies-only ]]; then
     xcodegen generate --spec project.yml
 fi
+
+# ClawNative includes rcheevos headers, which SwiftPM does not expose to a static
+# library target. Resolve the pinned packages and link the headers. Xcode Cloud
+# does this itself in ci_scripts/ci_post_clone.sh.
+if [[ "${CI_XCODE_CLOUD:-}" != TRUE ]]; then
+    task_packages="$PWD/.build-dependencies/SourcePackages"
+    xcodebuild -resolvePackageDependencies -project Claw.xcodeproj -scheme Claw \
+        -clonedSourcePackagesDirPath "$task_packages"
+    task_rc_include="$task_packages/checkouts/rcheevos/include"
+    if [[ ! -f "$task_rc_include/rc_client.h" ]]; then
+        echo "rcheevos headers were not resolved at $task_rc_include" >&2
+        exit 1
+    fi
+    ln -sfn "$task_rc_include" .build-headers/rcheevos
+fi

@@ -53,6 +53,9 @@ static void audioLatency() {
 static void pacing() {
     assert(DisplayTargetHz(false, 0) == 60 && DisplayTargetHz(false, 2) == 60);
     assert(DisplayTargetHz(false, 3) == 30 && DisplayTargetHz(true, 0) == 30);
+    // Running at normal heat never lets the panel fall to 48 Hz; critical heat still can slow it.
+    assert(DisplayMinimumHz(DisplayTargetHz(false, 0)) == 60 && DisplayMinimumHz(DisplayTargetHz(false, 2)) == 60);
+    assert(DisplayMinimumHz(DisplayTargetHz(false, 3)) == 30);
     PresentationStatistics stats;
     constexpr double rate = 59.7275005696;
     for (int frame = 0; frame <= 120; ++frame) stats.record(10 + frame / rate, 1);
@@ -107,6 +110,9 @@ static void frameEvents(const char* library, const char* directory) {
     const auto latest = core.frame();
     assert(latest && latest->sequence > 1);
     assert(core.waitForFrame(0, cancelled)->sequence == latest->sequence); // Latest only; no backlog.
+    core.setSpeed(1);
+    assert(core.frameToPresent(0)->sequence == latest->sequence); // A settled newest frame is shown.
+    assert(core.frameToPresent(latest->sequence)->sequence == latest->sequence); // Never steps back.
     auto pending = std::async(std::launch::async, [&] { return core.waitForFrame(latest->sequence, cancelled); });
     assert(pending.wait_for(20ms) == std::future_status::timeout);
     cancelled.store(true); core.wakeFrameWaiters();

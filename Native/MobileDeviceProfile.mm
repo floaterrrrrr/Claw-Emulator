@@ -49,7 +49,7 @@ void InitializeMobileDeviceProfile(const char* data_directory) {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         NSString* model = [NSString stringWithUTF8String:MobileDeviceModel()];
         NSDictionary* values = @{
-            @"profile": graphics.metalfx_input ? @"Spatial 2x to 4x" : graphics.resolution == 1 ? @"Native" : @"Balanced 2x",
+            @"profile": graphics.resolution == 1 ? @"Native" : @"Balanced 2x",
             @"machine": model ?: @"unknown",
             @"recommended_resolution": @(graphics.resolution),
             @"recommended_metalfx_input": @(graphics.metalfx_input),

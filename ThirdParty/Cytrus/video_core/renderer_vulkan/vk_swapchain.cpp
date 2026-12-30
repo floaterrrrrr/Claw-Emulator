@@ -96,7 +96,7 @@ void Swapchain::Create(u32 width_, u32 height_, vk::SurfaceKHR surface_, bool lo
     RefreshSemaphores();
 }
 
-bool Swapchain::AcquireNextImage() {
+bool Swapchain::AcquireNextImage(u64 timeout) {
     if (needs_recreation) {
         return false;
     }
@@ -104,17 +104,23 @@ bool Swapchain::AcquireNextImage() {
     MICROPROFILE_SCOPE(Vulkan_Acquire);
     const vk::Device device = instance.GetDevice();
     const vk::Result result =
-        device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
+        device.acquireNextImageKHR(swapchain, timeout,
                                    image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
 
     switch (result) {
     case vk::Result::eSuccess:
         break;
     case vk::Result::eSuboptimalKHR:
+        // An image was acquired and its semaphore must be consumed.
+        if (timeout != std::numeric_limits<u64>::max()) return true;
+        [[fallthrough]];
     case vk::Result::eErrorSurfaceLostKHR:
     case vk::Result::eErrorOutOfDateKHR:
         needs_recreation = true;
         break;
+    case vk::Result::eNotReady:
+    case vk::Result::eTimeout:
+        return false;
     default:
         LOG_CRITICAL(Render_Vulkan, "Swapchain acquire returned unknown result {}", result);
         UNREACHABLE();

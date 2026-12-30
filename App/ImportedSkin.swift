@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
+enum SkinDisplayForm: String, Sendable, Equatable {
+    case standard, edgeToEdge, inner, outer
+}
+
 struct DeltaSkinControl: Codable, Sendable {
     let key: String
     let frame: SkinRect
@@ -19,16 +23,43 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
     let system: GameSystem
     var variants: [String: DeltaSkinVariant]
     let warnings: [String]
+    static let packageExtensions = ["deltaskin", "manicskin"]
+    static func isPackage(_ url: URL) -> Bool {
+        packageExtensions.contains(url.pathExtension.lowercased())
+    }
+    static let duoInnerTraits = ["inner", "splitView", "innie"]
+    static let duoOuterTraits = ["outer", "cover", "outie"]
+    static let supportedTraits = ["standard", "edgeToEdge", "splitView", "inner", "innie", "outer", "cover", "outie"]
+
+    static func isNativeDuoKey(_ key: String) -> Bool {
+        duoInnerTraits.contains { key.hasPrefix($0 + ".") }
+    }
+
+    func variantKey(orientation: String, displayForm: SkinDisplayForm) -> String? {
+        let candidates: [String]
+        switch displayForm {
+        case .inner:
+            candidates = ["inner." + orientation, "splitView." + orientation, "innie." + orientation,
+                          "edgeToEdge." + orientation, "standard." + orientation]
+        case .outer:
+            candidates = ["outer." + orientation, "cover." + orientation, "outie." + orientation,
+                          "edgeToEdge." + orientation, "standard." + orientation]
+        case .edgeToEdge:
+            candidates = ["edgeToEdge." + orientation, "standard." + orientation]
+        case .standard:
+            candidates = ["standard." + orientation, "edgeToEdge." + orientation]
+        }
+        return candidates.first { variants[$0] != nil }
+    }
+
+    func variant(orientation: String, displayForm: SkinDisplayForm) -> DeltaSkinVariant? {
+        variantKey(orientation: orientation, displayForm: displayForm).flatMap { variants[$0] }
+    }
+
     // Keep the actual key so callers know whether the selected artwork was an
     // edge-to-edge canvas or a standard canvas reached through fallback.
     func variantKey(orientation: String, edgeToEdge: Bool) -> String? {
-        let preferred = (edgeToEdge ? "edgeToEdge" : "standard") + "." + orientation
-        if variants[preferred] != nil { return preferred }
-        let standard = "standard." + orientation
-        if variants[standard] != nil { return standard }
-        let edge = "edgeToEdge." + orientation
-        if variants[edge] != nil { return edge }
-        return nil
+        variantKey(orientation: orientation, displayForm: edgeToEdge ? .edgeToEdge : .standard)
     }
     func variant(orientation: String, edgeToEdge: Bool) -> DeltaSkinVariant? {
         variantKey(orientation: orientation, edgeToEdge: edgeToEdge).flatMap { variants[$0] }
@@ -46,6 +77,7 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
                          defaults: UserDefaults = .standard, available: [ImportedSkin]? = nil) -> String {
         func usable(_ value: String) -> Bool {
             if value == "obsidian" { return true }
+            if value == ControllerSkinLayout.minimalFloatingID { return system == .threeDS }
             guard let available else { return UUID(uuidString: value) != nil }
             return available.contains { $0.id == value && $0.compatible(with: system) &&
                 $0.variant(orientation: orientation, edgeToEdge: true) != nil }
@@ -65,8 +97,64 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
             if value as? String == id { defaults.removeObject(forKey: key) }
         }
     }
+    // Match whole platform names. A substring search would conflate GB,
+    // GBC and GBA or assign SNES artwork to NES.
+    static func gameSystem(for identifier: String) -> GameSystem? {
+        func platform(_ value: String) -> GameSystem? {
+            switch value {
+            case "3ds", "n3ds", "nintendo3ds", "new3ds", "newnintendo3ds", "threeds", "ctr": return .threeDS
+            case "ds", "nds", "nintendods": return .ds
+            case "gba", "gameboyadvance", "nintendogameboyadvance": return .gba
+            case "gb", "gameboy", "nintendogameboy": return .gb
+            case "gbc", "gameboycolor", "gameboycolour", "nintendogameboycolor": return .gbc
+            case "nes", "nintendoentertainmentsystem", "famicom", "fc": return .nes
+            default: return nil
+            }
+        }
+        let id = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard id.utf8.count <= 256 else { return nil }
+        let parts = id.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.contains(where: { $0.isEmpty }), let last = parts.last else { return nil }
+        // Delta and other packages use the final component. Manic editors
+        // also put the system before a skin, orientation or version suffix.
+        guard id.hasPrefix("com.manic.") || id.hasPrefix("com.manicemu.") ||
+              id.hasPrefix("public.aoshuang.") else {
+            return platform(String(last.filter { !" _-".contains($0) }))
+        }
+        var matches = Set<GameSystem>()
+        for part in parts.dropFirst(2) {
+            let compact = String(part.filter { !" _-".contains($0) })
+            // Manic editors may embed "3ds" in a model or core name,
+            // e.g. Nintendo3DSXL. Never match its shorter "ds" suffix.
+            if compact.contains("3ds") {
+                matches.insert(.threeDS)
+                continue
+            }
+            if let system = platform(compact) {
+                matches.insert(system)
+                continue
+            }
+            for token in part.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+                var code = String(token)
+                for suffix in ["game", "system", "skin", "core"] where code.hasSuffix(suffix) {
+                    code.removeLast(suffix.count)
+                    break
+                }
+                if let system = platform(code) {
+                    matches.insert(system)
+                } else if let prefix = ["game", "system", "skin", "core"].first(where: { code.hasPrefix($0) }),
+                          let system = platform(String(code.dropFirst(prefix.count))) {
+                    matches.insert(system)
+                }
+            }
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     static func parse(_ archive: DeltaSkinArchive) throws -> ImportedSkin {
-        let manifests = archive.files.keys.filter { $0 == "info.json" || $0.hasSuffix("/info.json") }
+        let manifests = archive.files.keys.filter { path in
+            path.split(separator: "/").last?.lowercased() == "info.json"
+        }
         guard manifests.count == 1, let manifest = manifests.first, let data = archive.files[manifest],
               data.count <= 1024 * 1024,
               let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -74,20 +162,17 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
               name.count <= 120, let identifier = root["gameTypeIdentifier"] as? String else {
             throw SkinImportError("This skin is missing a valid info.json file.")
         }
-        let platform = identifier.lowercased().split(separator: ".").last.map(String.init) ?? ""
-        // Delta uses "ds"; some Manic packages use the native "nds" spelling.
-        let normalizedPlatform = ["ds", "nds"].contains(platform) ? GameSystem.ds.rawValue : platform
-        guard let system = GameSystem(rawValue: normalizedPlatform),
+        guard let system = gameSystem(for: identifier),
               let representations = root["representations"] as? [String: Any],
               let iphone = representations["iphone"] as? [String: Any] else {
             throw SkinImportError("This skin does not support a system available in Claw on iPhone.")
         }
-        let folder = manifest == "info.json" ? "" : String(manifest.dropLast(9))
+        let folder = String(manifest.dropLast("info.json".count))
         func resource(_ name: String) throws -> String {
             let path = folder + name
             guard DeltaSkinArchive.safePath(name), let bytes = archive.files[path], !bytes.isEmpty,
-                  ["png", "jpg", "jpeg", "pdf"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) else {
-                throw SkinImportError("A required PNG, JPEG or PDF skin image is missing.")
+                  ["png", "jpg", "jpeg", "jxl", "pdf"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) else {
+                throw SkinImportError("A required PNG, JPEG, JXL or PDF skin image is missing.")
             }
             return path
         }
@@ -116,15 +201,15 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
                        "dpad": "dpad", "directionalpad": "dpad",
                        "leftthumbstick": "circle", "leftstick": "circle", "analogstick": "circle"]
         var variants: [String: DeltaSkinVariant] = [:], warnings = Set<String>()
-        for trait in ["standard", "edgeToEdge"] {
+        for trait in Self.supportedTraits {
             guard let orientations = iphone[trait] as? [String: Any] else { continue }
             for orientation in ["portrait", "landscape"] {
                 guard let value = orientations[orientation] as? [String: Any] else { continue }
                 guard let mapping = value["mappingSize"] as? [String: Any],
                       let width = number(mapping["width"]), let height = number(mapping["height"]),
                       width.isFinite, height.isFinite, width >= 100, height >= 100, width <= 4096, height <= 4096,
-                      let assets = value["assets"] as? [String: String],
-                      let asset = assets["resizable"] ?? assets["large"] ?? assets["medium"] ?? assets["small"],
+                      let assets = value["assets"] as? [String: Any],
+                      let asset = ["resizable", "large", "medium", "small"].compactMap({ assets[$0] as? String }).first,
                       let rawScreens = value["screens"] as? [[String: Any]],
                       rawScreens.count == (system.dualScreen ? 2 : 1),
                       let items = value["items"] as? [[String: Any]], items.count <= 64 else {
@@ -135,8 +220,12 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
                 for item in items {
                     var key: String?
                     var digitalDirections = false
-                    if let directions = item["inputs"] as? [String: String] {
-                        let values = directions.values.map { $0.lowercased() }
+                    if let directions = item["inputs"] as? [String: Any] {
+                        // Some editors include metadata beside the four directions.
+                        // Preserve alternate mappings when no directional pad is present.
+                        let axes = ["up", "down", "left", "right"].compactMap { directions[$0] as? String }
+                        let inputs = axes.count == 4 ? axes : directions.values.compactMap { $0 as? String }
+                        let values = inputs.map { $0.lowercased() }
                         if Set(values) == Set(["up", "down", "left", "right"]) {
                             digitalDirections = item["thumbstick"] != nil
                             key = digitalDirections ? "circle" : "dpad"
@@ -207,26 +296,49 @@ struct ImportedSkin: Codable, Identifiable, Sendable {
 
 actor ImportedSkinStore {
     static let shared = ImportedSkinStore()
+    static let didChangeNotification = Notification.Name("ClawImportedSkinsDidChange")
     let root: URL
+    private var cachedList: [ImportedSkin]?
     init(root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("ClawSkins", isDirectory: true)) { self.root = root }
-    func list() throws -> [ImportedSkin] {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .filter { UUID(uuidString: $0.lastPathComponent) != nil }.compactMap {
-                guard let data = try? Data(contentsOf: $0.appendingPathComponent("skin.json")) else { return nil }
-                return try? JSONDecoder().decode(ImportedSkin.self, from: data)
-            }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    func invalidateCache(id: String? = nil) {
+        cachedList = nil
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: id)
     }
-    func load(_ id: String) throws -> ImportedSkin? { try list().first { $0.id == id } }
+    func list() throws -> [ImportedSkin] {
+        if let cachedList { return cachedList }
+        guard FileManager.default.fileExists(atPath: root.path) else {
+            cachedList = []
+            return []
+        }
+        let result: [ImportedSkin] = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+            .compactMap { (url: URL) -> ImportedSkin? in
+                guard let data = try? Data(contentsOf: url.appendingPathComponent("skin.json")) else { return nil }
+                return try? JSONDecoder().decode(ImportedSkin.self, from: data)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        cachedList = result
+        return result
+    }
+    func load(_ id: String) throws -> ImportedSkin? {
+        if let cachedList, let match = cachedList.first(where: { $0.id == id }) {
+            return match
+        }
+        guard UUID(uuidString: id) != nil else { return nil }
+        let file = directory(id).appendingPathComponent("skin.json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return try JSONDecoder().decode(ImportedSkin.self, from: data)
+    }
     func directory(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
     func remove(_ id: String) throws {
         guard UUID(uuidString: id) != nil else { return }
         try FileManager.default.removeItem(at: directory(id))
         ImportedSkin.clearAssignments(for: id)
+        invalidateCache(id: id)
     }
     func importFile(_ url: URL) throws -> ImportedSkin {
-        guard ["deltaskin", "manicskin"].contains(url.pathExtension.lowercased()) else { throw SkinImportError("Choose a compatible skin file.") }
+        guard ImportedSkin.isPackage(url) else { throw SkinImportError("Choose a compatible skin file.") }
 #if os(iOS) || os(macOS)
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -271,6 +383,7 @@ actor ImportedSkinStore {
         }
         try JSONEncoder().encode(skin).write(to: folder.appendingPathComponent("skin.json"), options: .atomic)
         committed = true
+        invalidateCache(id: skin.id)
         return skin
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "RetroRuntime.hpp"
+#include "ParallelLoader/Telemetry.hpp"
 #include <lodepng.h>
 #include <zlib.h>
 #include <array>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <utility>
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -22,6 +24,12 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 thread_local Runtime* Runtime::active = nullptr;
 namespace {
+std::mutex g_hooksMutex;
+AchievementsHooks g_achievementsHooks{};
+AchievementsHooks currentHooks() noexcept {
+    std::lock_guard lock(g_hooksMutex);
+    return g_achievementsHooks;
+}
 constexpr std::size_t maxState = 128 * 1024 * 1024;
 struct BatteryPart { unsigned type; const char* name; std::size_t maximum; };
 constexpr BatteryPart batteryParts[] = {{RETRO_MEMORY_SAVE_RAM, "battery.srm", 32 * 1024 * 1024},
@@ -86,6 +94,7 @@ void writeState(const Configuration& c, int slot, const std::vector<std::uint8_t
     } catch (...) {} // A preview failure must never invalidate a committed state.
 }
 std::vector<std::uint8_t> readState(const Configuration& c, int slot) {
+    Claw::Perf::Stage timer{"retro save read and validation"};
     const auto input = readFile(statePath(c, slot), maxState + 1024 * 1024);
     if (input.size() <= 256 || std::memcmp(input.data(), "CRS\x01", 4) || get(input, 4) != c.title || get(input, 40) != std::uint64_t(c.core))
         throw std::runtime_error("This save belongs to a different game or emulator.");
@@ -94,6 +103,7 @@ std::vector<std::uint8_t> readState(const Configuration& c, int slot) {
         throw std::runtime_error("This state was created by a different core version. Use the game's battery save instead.");
     const auto expected = get(input, 16);
     if (!expected || expected > maxState) throw std::runtime_error("Invalid save-state payload size.");
+    timer.Next("retro save decompression and checksum");
     std::vector<std::uint8_t> bytes(expected); uLongf size = bytes.size();
     if (uncompress(bytes.data(), &size, input.data() + 256, input.size() - 256) != Z_OK || size != expected ||
         crc32(0, bytes.data(), bytes.size()) != get(input, 24)) throw std::runtime_error("The save-state checksum is invalid.");
@@ -103,6 +113,7 @@ std::vector<std::uint8_t> readState(const Configuration& c, int slot) {
 Runtime::Runtime(Configuration value) : config(std::move(value)) {}
 Runtime::~Runtime() { stop(); }
 void Runtime::start() {
+    Claw::Perf::Stage timer{"retro core initialization"};
     if (config.core < 1 || config.core > 3 || !config.title || config.revision.empty()) throw std::runtime_error("Invalid core configuration.");
     active = this;
     systemDirectory = (fs::path(config.directory) / "Systems" / std::to_string(config.core)).string();
@@ -133,8 +144,10 @@ void Runtime::start() {
     retro_system_info info{}; api.info(&info);
     romPath = config.rom;
     retro_game_info game{romPath.c_str(), nullptr, 0, nullptr};
+    timer.Next("retro ROM preparation and load");
     if (!info.need_fullpath) { romBytes = readFile(romPath, 512 * 1024 * 1024); game.data = romBytes.data(); game.size = romBytes.size(); }
     if (!api.load(&game)) throw std::runtime_error("The core could not open this game. Verify the extracted file and system type. " + error());
+    timer.Next("retro timing and battery setup");
     loaded = true; api.setController(0, RETRO_DEVICE_JOYPAD);
     retro_system_av_info av{}; api.avInfo(&av);
     if (!updateAVTiming(av))
@@ -159,13 +172,34 @@ void Runtime::start() {
     }
     // Startup cleanup must never save fresh/partially restored cartridge RAM.
     batteryPersistenceAllowed = true;
+    memoryReady.store(true, std::memory_order_release);
     stopping.store(false); isPaused.store(true); alive.store(true);
     worker = std::thread([this] { loop(); });
+}
+void Runtime::setAchievementsHooks(AchievementsHooks hooks) noexcept {
+    std::lock_guard lock(g_hooksMutex);
+    g_achievementsHooks = hooks;
+}
+MemorySnapshot Runtime::memorySnapshot() const {
+    MemorySnapshot snap{};
+    if (!memoryReady.load(std::memory_order_acquire) || !loaded) return snap;
+    {
+        std::lock_guard lock(memoryMapMutex);
+        snap.descriptors = memoryDescriptors;
+    }
+    snap.systemRAM = api.memory(RETRO_MEMORY_SYSTEM_RAM);
+    snap.systemRAMSize = api.memorySize(RETRO_MEMORY_SYSTEM_RAM);
+    snap.saveRAM = api.memory(RETRO_MEMORY_SAVE_RAM);
+    snap.saveRAMSize = api.memorySize(RETRO_MEMORY_SAVE_RAM);
+    snap.videoRAM = api.memory(RETRO_MEMORY_VIDEO_RAM);
+    snap.videoRAMSize = api.memorySize(RETRO_MEMORY_VIDEO_RAM);
+    return snap;
 }
 void Runtime::requestStop() noexcept {
     stopping.store(true); wake.notify_all(); wakeFrameWaiters();
 }
 void Runtime::stop() {
+    memoryReady.store(false, std::memory_order_release);
     requestStop(); if (worker.joinable()) worker.join();
     if (disk.valid()) { try { disk.get(); } catch (...) {} }
     finishBattery(true);
@@ -201,24 +235,45 @@ void Runtime::touch(float x, float y, bool down) noexcept {
 }
 bool Runtime::state(int slot, bool restore) {
     if (!alive.load() || stopping.load() || slot < 1 || slot > 11) return false;
+    if (restore && restoreBlocked.load()) return false;
     int previous = stateResult.load();
     do { if (previous == 1) return false; } while (!stateResult.compare_exchange_weak(previous, 1));
     request.store(restore ? -slot : slot); wake.notify_all(); return true;
 }
 void Runtime::stateBoundary(int command) {
     if (command) {
-        activeCommand = command; pendingBytes = std::make_shared<std::vector<std::uint8_t>>();
+        activeCommand = command;
+        pendingBytes = std::make_shared<std::vector<std::uint8_t>>();
+        pendingRAProgress = std::make_shared<std::vector<std::uint8_t>>();
         if (command < 0) {
-            disk = std::async(std::launch::async, [this, bytes = pendingBytes, command] {
-                diskThread(); *bytes = readState(config, -command);
+            disk = std::async(std::launch::async, [this, bytes = pendingBytes, ra = pendingRAProgress, command] {
+                diskThread();
+                *bytes = readState(config, -command);
+                const auto raPath = statePath(config, -command) + ".ra";
+                if (fs::exists(raPath)) {
+                    try { *ra = readFile(raPath, 16 * 1024 * 1024); }
+                    catch (...) { ra->clear(); }
+                }
             });
         } else {
             const auto size = api.stateSize();
             if (!size || size > maxState) throw std::runtime_error("This core cannot create a bounded save state.");
             pendingBytes->resize(size);
             if (!api.serialize(pendingBytes->data(), size)) throw std::runtime_error("The core could not capture a save state.");
-            disk = std::async(std::launch::async, [this, bytes = pendingBytes, command, picture = frame()] {
-                diskThread(); writeState(config, command, *bytes, picture);
+            const auto hooks = currentHooks();
+            if (hooks.serializeProgress) {
+                (void)hooks.serializeProgress(*pendingRAProgress);
+            }
+            disk = std::async(std::launch::async, [this, bytes = pendingBytes, ra = pendingRAProgress, command, picture = frame()] {
+                diskThread();
+                writeState(config, command, *bytes, picture);
+                const auto raPath = statePath(config, command) + ".ra";
+                if (!ra->empty()) {
+                    atomicWrite(raPath, *ra);
+                } else {
+                    std::error_code ec;
+                    fs::remove(raPath, ec);
+                }
             });
         }
     }
@@ -229,6 +284,12 @@ void Runtime::stateBoundary(int command) {
             batteryPersistenceAllowed = false;
             requestStop(); throw std::runtime_error("The core rejected this state. Restart the game to continue safely.");
         }
+        const auto hooks = currentHooks();
+        if (pendingRAProgress && !pendingRAProgress->empty() && hooks.deserializeProgress) {
+            (void)hooks.deserializeProgress(pendingRAProgress->data(), pendingRAProgress->size());
+        } else if (hooks.onReset) {
+            hooks.onReset();
+        }
         // Some cores restore their hardware sample clock without emitting an
         // AV-change callback. Query it at the restore boundary as well.
         retro_system_av_info restoredAV{}; api.avInfo(&restoredAV);
@@ -238,7 +299,7 @@ void Runtime::stateBoundary(int command) {
         }
         buttons.store(0); analogButtons.store(0); touchValue.store(0); ++audioEpoch;
     }
-    stateResult.store(activeCommand < 0 ? 3 : 2); activeCommand = 0; pendingBytes.reset();
+    stateResult.store(activeCommand < 0 ? 3 : 2); activeCommand = 0; pendingBytes.reset(); pendingRAProgress.reset();
 }
 bool Runtime::finishBattery(bool wait) {
     if (!batteryDisk.valid()) return true;
@@ -275,22 +336,35 @@ void Runtime::loop() noexcept {
 #if defined(__APPLE__)
     pthread_setname_np("ClawRetroCore"); pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
-    auto next = Clock::now(), measuredAt = next, batteryAt = next; unsigned count = 0;
+    Clock::time_point previous{};
+    auto next = Clock::now(), measuredAt = next, batteryAt = next, idleAt = next; unsigned count = 0;
     try {
         while (!stopping.load()) {
             try { stateBoundary(request.exchange(0)); }
-            catch (const std::exception& e) { setError(e.what()); activeCommand = 0; pendingBytes.reset(); stateResult.store(-1); }
+            catch (const std::exception& e) { setError(e.what()); activeCommand = 0; pendingBytes.reset(); pendingRAProgress.reset(); stateResult.store(-1); }
             if (stopping.load()) break;
             if (isPaused.load()) {
+                const auto idleNow = Clock::now();
+                if (idleNow - idleAt >= std::chrono::milliseconds(100)) {
+                    idleAt = idleNow;
+                    if (const auto hooks = currentHooks(); hooks.onIdle) hooks.onIdle();
+                }
                 std::unique_lock lock(waitMutex); wake.wait_for(lock, std::chrono::milliseconds(10));
+                previous = {};
                 next = measuredAt = Clock::now(); count = 0; continue;
             }
             const auto rate = nativeFPS();
             if (frameTime.callback) frameTime.callback(static_cast<retro_usec_t>(1000000 / rate));
             const auto workStart = Clock::now();
             api.run(); ++count;
+            if (const auto hooks = currentHooks(); hooks.onFrame) hooks.onFrame();
             const auto now = Clock::now();
-            coreWorkMS.store(std::chrono::duration<double, std::milli>(now - workStart).count(), std::memory_order_relaxed);
+            using Milliseconds = std::chrono::duration<double, std::milli>;
+            const double work = Milliseconds(now - workStart).count();
+            coreWorkMS.store(work, std::memory_order_relaxed);
+            if (previous != Clock::time_point{})
+                Claw::Perf::SystemFrame(work, Milliseconds(now - previous).count());
+            previous = now;
             if (now - measuredAt >= std::chrono::seconds(1)) { measuredFPS.store(count / std::chrono::duration<double>(now - measuredAt).count()); count = 0; measuredAt = now; }
             if (now - batteryAt >= std::chrono::seconds(30)) { persistBattery(); batteryAt = now; }
             next += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / nativeFPS() / multiplier.load()));
@@ -306,6 +380,12 @@ void Runtime::loop() noexcept {
 void Runtime::setError(const std::string& value) { std::lock_guard lock(errorMutex); lastError = value; }
 std::string Runtime::error() const { std::lock_guard lock(errorMutex); return lastError; }
 std::shared_ptr<const Frame> Runtime::frame() const { std::lock_guard lock(frameMutex); return latest; }
+std::shared_ptr<const Frame> Runtime::frameToPresent(std::uint64_t presented) const {
+    std::lock_guard lock(frameMutex);
+    if (beforeLatest && ShowPreviousFrame(presented, beforeLatest->sequence, Clock::now() - latest->publishedAt, multiplier.load()))
+        return beforeLatest;
+    return latest;
+}
 std::shared_ptr<const Frame> Runtime::waitForFrame(std::uint64_t after, const std::atomic_bool& cancelled) const {
     std::unique_lock lock(frameMutex);
     frameReady.wait(lock, [&] {
@@ -339,7 +419,7 @@ void Runtime::video(const void* data, unsigned w, unsigned h, std::size_t pitch)
     {
         std::lock_guard lock(frameMutex);
         value->sequence = latest ? latest->sequence + 1 : 1;
-        value->publishedAt = Clock::now(); latest = std::move(value);
+        value->publishedAt = Clock::now(); beforeLatest = std::exchange(latest, std::move(value));
     }
     frameReady.notify_one();
 }
@@ -440,8 +520,15 @@ bool Runtime::environment(unsigned command, void* data) {
     case RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK: frameTime = *static_cast<retro_frame_time_callback*>(data); return true;
     case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
         return data && updateAVTiming(*static_cast<retro_system_av_info*>(data));
+    case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+        if (const auto* map = static_cast<const retro_memory_map*>(data); map && map->descriptors && map->num_descriptors > 0) {
+            std::lock_guard lock(memoryMapMutex);
+            memoryDescriptors.assign(map->descriptors, map->descriptors + map->num_descriptors);
+        }
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
-    case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+    case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
     case RETRO_ENVIRONMENT_SET_GEOMETRY: case RETRO_ENVIRONMENT_SET_MESSAGE:
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
     case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS: case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL: return true;

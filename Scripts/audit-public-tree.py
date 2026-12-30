@@ -32,7 +32,7 @@ if "ctr_common_1_key_bin" in source or "ctr_common_1_cert_bin" in source:
     raise SystemExit("The HTTP service still references bundled credentials")
 if "AutomaticCoverArt.swift" in (ROOT / "Claw.xcodeproj/project.pbxproj").read_text():
     raise SystemExit("The Xcode project still references the removed cover downloader")
-if any("libretro-thumbnails" in (ROOT / path).read_text(errors="ignore").lower()
-       for path in tracked if path.startswith("App/") and Path(path).suffix == ".swift"):
-    raise SystemExit("The app still references the remote cover catalogue")
-print("PASS: no tracked console credentials, retail game images, cheat sheet or cover downloader")
+privacy = (ROOT / "App/Legal/PrivacyPolicy.txt").read_text(errors="ignore").lower()
+if "libretro" not in privacy or "by default" not in privacy:
+    raise SystemExit("PrivacyPolicy.txt must disclose opt-in Libretro box art downloads")
+print("PASS: no tracked console credentials, retail game images or cheat sheet; opt-in artwork disclosed")

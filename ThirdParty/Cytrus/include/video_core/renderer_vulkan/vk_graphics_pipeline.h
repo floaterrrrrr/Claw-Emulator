@@ -287,12 +287,17 @@ public:
     explicit GraphicsPipeline(const Instance& instance, RenderManager& renderpass_cache,
                               const PipelineInfo& info, vk::PipelineCache pipeline_cache,
                               vk::PipelineLayout layout, std::array<Shader*, 3> stages,
-                              Common::ThreadWorker* worker);
+                              Common::ThreadWorker* worker, u64 optimized_key);
     ~GraphicsPipeline();
 
+    // Cached draws must still be submitted even if compilation was deferred.
+    void DeferUntilFirstBind() { deferred_from_disk = true; }
     bool TryBuild(bool wait_built);
 
-    bool Build(bool fail_on_compile_required = false);
+    bool Build(bool fail_on_compile_required = false, bool speculative = false);
+    u64 Key() const { return optimized_key; }
+    bool TryWarm(std::atomic<unsigned>& cost_us, u64 epoch);
+    static bool CompilerIdle() { return outstanding.load(std::memory_order_acquire) == 0; }
 
     [[nodiscard]] vk::Pipeline Handle() const noexcept {
         return *pipeline;
@@ -309,7 +314,11 @@ private:
 
     PipelineInfo info;
     std::array<Shader*, 3> stages;
+    const u64 optimized_key;
+    inline static std::atomic<unsigned> outstanding{};
+    bool warm_attempted{};
     bool is_pending{};
+    bool deferred_from_disk{};
 };
 
 } // namespace Vulkan

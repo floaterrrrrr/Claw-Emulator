@@ -54,7 +54,7 @@ CPP
     -DCLAW_DISABLE_LOGGING=1 -IThirdParty/Cytrus/include \
     -isystem "$task_boost_root/include" -isystem "$task_fmt_root/include" \
     -isystem ThirdParty/SharedDependencies/Sources/cryptopp/include \
-    Tests/savestate_path_tests.cpp ThirdParty/Cytrus/common/file_util.cpp \
+    Tests/savestate_path_tests.cpp Native/LoggingDisabled.cpp ThirdParty/Cytrus/common/file_util.cpp \
     ThirdParty/Cytrus/common/string_util.cpp ThirdParty/Cytrus/common/error.cpp \
     "$task_boost_root/lib/libboost_serialization.a" "$task_boost_root/lib/libboost_iostreams.a" \
     "$task_fmt_root/lib/libfmt.a" "${task_platform[@]}" -o "$task_paths_dir/state-path-tests"

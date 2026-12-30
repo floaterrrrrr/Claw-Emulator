@@ -12,6 +12,7 @@ struct SaveHistoryView: View {
     let onLoad: (SaveEntry) -> Void
     let onDelete: (SaveEntry) -> Void
     var initialFilter: SaveFilter = .all
+    var loadBlockedStatus: String? = nil
     var onUpdate: ([SaveEntry]) -> Void = { _ in }
     var scrolls = true
     @State private var filter = SaveFilter.all
@@ -87,6 +88,7 @@ struct SaveHistoryView: View {
                             .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                         ForEach(filtered.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { entry in
                             SaveStateCard(entry: entry, titleID: titleID, store: store,
+                                loadBlockedStatus: loadBlockedStatus,
                                 onLoad: { onLoad(entry) }, onDelete: { onDelete(entry) },
                                 onRename: { saveName = entry.name; renaming = entry },
                                 onExport: {
@@ -107,6 +109,7 @@ struct SaveStateCard: View {
     let entry: SaveEntry
     let titleID: UInt64
     let store: SaveStateStore
+    var loadBlockedStatus: String? = nil
     let onLoad: () -> Void
     let onDelete: () -> Void
     let onRename: () -> Void
@@ -132,12 +135,17 @@ struct SaveStateCard: View {
                 HStack {
                     Button("Load", action: onLoad).buttonStyle(ClawPrimaryButton())
                         .accessibilityIdentifier("loadSlot\(entry.slot)")
+                        .disabled(loadBlockedStatus != nil)
+                        .opacity(loadBlockedStatus == nil ? 1 : 0.4)
                     Spacer(minLength: 2)
                     Button { showingActions = true } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44)
                             .background(ClawPalette.subtleFill, in: Circle())
                     }.accessibilityLabel("Options for slot \(entry.slot)")
                         .accessibilityIdentifier("stateMenu\(entry.slot)")
+                }
+                if let loadBlockedStatus {
+                    Text(loadBlockedStatus).font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }.consolePanel()
@@ -169,7 +177,9 @@ struct SaveStateCard: View {
     var body: some View {
         ConsoleSettingsPage(title: "All saves", subtitle: "Your snapshots", symbol: "clock.arrow.circlepath") {
             SaveHistoryView(states: model.states, titleID: model.titleID, store: store,
-                            onLoad: onLoad, onDelete: onDelete, onUpdate: { model.states = $0 }, scrolls: false)
+                            onLoad: onLoad, onDelete: onDelete,
+                            loadBlockedStatus: model.stateLoadingBlocked ? RetroAchievementsSessionPolicy.blockedStatus : nil,
+                            onUpdate: { model.states = $0 }, scrolls: false)
                 .disabled(model.busy)
         }
     }

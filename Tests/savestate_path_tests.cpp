@@ -7,10 +7,6 @@
 #include "common/archives.h"
 #include "common/file_util.h"
 
-// File utilities use this only before aborting an internal assertion. The
-// standalone filesystem test does not start the emulator's logging thread.
-namespace Common::Log { void Stop() {} }
-
 static std::string capture(std::string path, bool legacy) {
     std::ostringstream stream(std::ios::binary);
     {

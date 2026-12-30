@@ -47,6 +47,15 @@ public:
     /// Loads the cheat file from disk for the specified title id.
     void LoadCheatFile(u64 title_id);
 
+    /// Forces reloading the cheat file from disk for the specified title id.
+    void ReloadCheatFile(u64 title_id);
+
+    /// Applies enabled cheats. The GPU calls this once per emulated frame, at VBlank.
+    void ApplyFrame();
+
+    /// Returns true if any cheat in the active list is currently enabled.
+    bool HasActiveCheats() const;
+
     /// Saves currently active cheats to file for the specified title id.
     void SaveCheatFile(u64 title_id) const;
 
@@ -56,7 +65,7 @@ public:
     }
 
 private:
-    /// The cheat execution callback.
+    /// Keeps the save-state compatible timing event pending. It does not run cheats.
     void RunCallback(std::uintptr_t user_data, s64 cycles_late);
 
 private:

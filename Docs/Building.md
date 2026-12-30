@@ -22,6 +22,10 @@ Preparation downloads checksum-pinned sources and headers and builds the iOS dep
 
 Boost binary libraries retain their 1.89.0 ABI; the separately pinned, header-only ICL update fixes interval lookup with libc++ 22. Preserve this combination when changing dependency versions.
 
+## Swift packages and rcheevos headers
+
+`Scripts/prepare-macos.sh` also resolves the Swift packages and links `.build-headers/rcheevos` to the resolved checkout, which the native library needs for its RetroAchievements headers. SwiftPM downloads [rcheevos](https://github.com/RetroAchievements/rcheevos) at the exact commit `1433173220a7eaede6a9ed7a18e94117be1821e0`; no submodule or manual copy is needed. If the link is removed, or a build reports that `rc_client.h` was not found, run preparation again. To move to another revision, update `project.yml`, both Xcode projects and both `Package.resolved` files together.
+
 ## Build or archive
 
 Open `Claw.xcodeproj`, select the `Claw` scheme and your device, and choose your signing team. Keep credentials and generated configuration out of Git.

@@ -9,6 +9,9 @@
 #include "common/microprofile.h"
 #include "video_core/renderer_vulkan/pica_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "MobileThermal.hpp"
+#include "ShaderCache/Control.hpp"
+#include <chrono>
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -75,13 +78,17 @@ Shader::~Shader() {
 GraphicsPipeline::GraphicsPipeline(const Instance& instance_, RenderManager& renderpass_cache_,
                                    const PipelineInfo& info_, vk::PipelineCache pipeline_cache_,
                                    vk::PipelineLayout layout_, std::array<Shader*, 3> stages_,
-                                   Common::ThreadWorker* worker_)
+                                   Common::ThreadWorker* worker_, u64 optimized_key_)
     : instance{instance_}, renderpass_cache{renderpass_cache_}, worker{worker_},
-      pipeline_layout{layout_}, pipeline_cache{pipeline_cache_}, info{info_}, stages{stages_} {}
+      pipeline_layout{layout_}, pipeline_cache{pipeline_cache_}, info{info_}, stages{stages_},
+      optimized_key{optimized_key_} {}
 
 GraphicsPipeline::~GraphicsPipeline() = default;
 
 bool GraphicsPipeline::TryBuild(bool wait_built) {
+    // BindPipeline waits on the scheduler before using the handle. Preserve
+    // every draw for disk hits, including repeats while the worker is busy.
+    wait_built = wait_built || deferred_from_disk;
     // The pipeline is currently being compiled. We can either wait for it
     // or skip the draw.
     if (is_pending) {
@@ -100,12 +107,49 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 
     // Queue once even if shaders are pending. Build waits on the separate shader
     // pool; no repeated draw is needed to trigger compilation of this pipeline.
-    worker->QueueWork([this] { Build(); });
+    ++outstanding;
+    worker->QueueWork([this] {
+        // A speculative build ahead of us on the sole MoltenVK worker
+        // may already have published the handle. A failed prediction
+        // leaves the demand path and its normal synchronization intact.
+        if (!IsDone()) Build();
+        --outstanding;
+    });
     is_pending = true;
     return IsDone() || wait_built;
 }
 
-bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+bool GraphicsPipeline::TryWarm(std::atomic<unsigned>& cost_us, u64 epoch) {
+    // Called only from the same render thread as TryBuild. Never enqueue a
+    // wait for a shader, a second prediction, or work behind a demand job.
+    if (!deferred_from_disk || is_pending || warm_attempted || IsDone() ||
+        worker->NumWorkers() != 1 || !CompilerIdle()) return false;
+    for (auto* shader : stages)
+        if (shader && (!shader->IsDone() || !shader->Handle())) return false;
+
+    warm_attempted = true;
+    ++outstanding;
+    worker->QueueWork([this, &cost_us, epoch] {
+        auto job = Claw::ShaderCache::control.Acquire(epoch);
+        const auto start = std::chrono::steady_clock::now();
+        // If real work arrived since admission, yield the lane immediately.
+        if (job && outstanding.load() == 1 && !Claw::MobileThermallyLimited()) {
+            try {
+                Build(false, true);
+            } catch (const std::exception&) {
+                // No pending flag or completion was published. Retry on demand.
+                LOG_WARNING(Render_Vulkan, "Skipping rejected speculative pipeline");
+            }
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        cost_us.store(static_cast<unsigned>(
+            std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
+        --outstanding;
+    });
+    return true;
+}
+
+bool GraphicsPipeline::Build(bool fail_on_compile_required, bool speculative) {
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
 
     const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
@@ -284,7 +328,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     auto result = instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
-    } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
+    } else if (speculative || result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
         return false;
     } else {
         UNREACHABLE_MSG("Graphics pipeline creation failed!");

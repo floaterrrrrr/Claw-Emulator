@@ -86,15 +86,26 @@ static void finish(SessionControls& controls, Core::System& core, bool paused) {
 int main() {
     Core::System core;
     SessionControls controls;
+    // Start from boot: a paused session can service control work without
+    // building a shader cache. Only the first unpaused tick should load it.
+    controls.restoreWarmed = [] { Core::restore_trace += 'W'; };
+    controls.process(core, true);
+    assert(Core::restore_trace.empty());
+    controls.prepareForRun(core);
+    controls.process(core, true);
+    controls.prepareForRun(core);
+    assert(Core::restore_trace == "LW");
     for (bool paused : {false, true}) {
         assert(controls.states.request(false, 1));
         finish(controls, core, paused);
         assert(controls.states.status() == StateStatus::Saved);
+        controls.reset();
         assert(controls.states.request(true, 1));
         Core::restore_trace.clear();
         controls.restoreWarmed = [] { Core::restore_trace += 'W'; };
         finish(controls, core, paused);
         assert(controls.states.status() == StateStatus::Restored);
+        controls.prepareForRun(core);
         assert(Core::restore_trace == "DALIW");
     }
     assert(core.captures == 2 && core.applies == 2 && Core::reads == 2 && Core::writes == 2);
@@ -119,12 +130,16 @@ int main() {
     controls.joinStateWorker();
     controls.wake = {};
 
+    controls.reset();
+    Core::restore_trace.clear();
     Core::fail_read = true;
     assert(controls.states.request(true, 1));
     finish(controls, core, true);
     assert(controls.states.status() == StateStatus::Failed && core.applies == 2);
     assert(controls.states.error() == "bad archive");
     Core::fail_read = false;
+    controls.prepareForRun(core);
+    assert(Core::restore_trace == "LW"); // Failed read falls back to normal boot.
 
     controls.restoreBudget = [](const std::string&) { return false; };
     const int readsBeforeBudget = Core::reads;

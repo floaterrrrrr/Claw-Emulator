@@ -11,13 +11,18 @@ struct GameEngine: Sendable {
     var is3DS: Bool { game.platform == .threeDS }
     func load(_ rom: UnsafePointer<CChar>, _ data: UnsafePointer<CChar>, _ top: UnsafeMutableRawPointer,
               _ bottom: UnsafeMutableRawPointer, _ resolution: Int32, _ cpuClock: Int32,
-              _ asyncShaders: Bool, _ upscale: Int32) -> Int32 {
-        if is3DS { return Claw3DSLoad(rom, data, top, bottom, resolution, cpuClock, asyncShaders, upscale) }
+              _ asyncShaders: Bool, _ displayOptions: Int32) -> Int32 {
+        if is3DS { return Claw3DSLoad(rom, data, top, bottom, resolution, cpuClock, asyncShaders, displayOptions) }
         return ClawRetroLoad(game.platform.core, game.titleID ?? game.platform.saveIdentity(for: game.id), rom, data, top, bottom)
     }
     func stop() { if is3DS { Claw3DSStop() } else { ClawRetroStop() } }
     func requestStop() { if is3DS { Claw3DSRequestStop() } else { ClawRetroRequestStop() } }
     func pause(_ value: Bool) { if is3DS { Claw3DSPause(value) } else { ClawRetroPause(value) } }
+    func suspendPresentation(_ value: Bool, external: Bool) {
+        if is3DS { Claw3DSSetPresentationSuspended(value, external) }
+        else { ClawRetroSetPresentationSuspended(value) }
+    }
+    func presentationIsDrained() -> Bool { !is3DS || Claw3DSPresentationIsDrained() }
     func requestPipelineCacheSave() { if is3DS { Claw3DSRequestPipelineCacheSave() } }
     func setSpeed(_ value: Int32) { if is3DS { Claw3DSSetSpeed(value) } else { ClawRetroSetSpeed(value) } }
     func setVolume(_ value: Float) { if is3DS { Claw3DSSetVolume(value) } else { ClawRetroSetVolume(value) } }
@@ -46,6 +51,8 @@ struct GameEngine: Sendable {
     }
     func save(_ slot: Int32) -> Bool { is3DS ? Claw3DSSaveState(slot) : ClawRetroState(slot, false) }
     func restore(_ slot: Int32) -> Bool { is3DS ? Claw3DSLoadState(slot) : ClawRetroState(slot, true) }
+    // RetroAchievements Hardcore covers the retro consoles only.
+    func blockStateLoading() { if !is3DS { ClawRetroBlockStateLoading() } }
     func stateStatus() -> Int32 { is3DS ? Claw3DSStateStatus() : ClawRetroStateStatus() }
     func stateError() -> UnsafePointer<CChar> { is3DS ? Claw3DSStateError() : ClawRetroError() }
     func restoreDisplayReady() -> Bool { !is3DS || Claw3DSRestoreDisplayReady() }
@@ -85,4 +92,6 @@ struct GameEngine: Sendable {
     func memoryPressure() { if is3DS { Claw3DSMemoryPressure() } }
     func metalFXStatus() -> Int32 { is3DS ? Claw3DSMetalFXStatus() : 0 }
     func metalFXError() -> UnsafePointer<CChar> { is3DS ? Claw3DSMetalFXError() : ClawRetroError() }
+    var hasActiveCheats: Bool { is3DS && Claw3DSHasActiveCheats() }
+    func reloadCheats(titleID: UInt64) { if is3DS { Claw3DSReloadCheats(titleID) } }
 }

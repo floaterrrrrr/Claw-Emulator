@@ -8,6 +8,10 @@
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 #ifdef HAVE_LIBRETRO
 #include "citra_libretro/libretro_vk.h"
 #endif
@@ -116,6 +120,10 @@ void Scheduler::DispatchWork() {
 
 void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::SetCurrentThreadName("VulkanWorker");
+#ifdef __APPLE__
+    // Match the emulation thread, which waits for this one to record and submit its commands.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
 
     const auto TryPopQueue{[this](auto& work) -> bool {
         if (work_queue.empty()) {

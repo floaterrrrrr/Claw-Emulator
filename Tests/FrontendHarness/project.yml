@@ -31,15 +31,31 @@ targets:
       - path: ../../App/Library.swift
       - path: ../../App/GameModel.swift
       - path: ../../App/GameEngine.swift
+      - path: ../../App/ParallelLoader/ParallelGameLoader.swift
       - path: ../../App/ClawTheme.swift
       - path: ../../App/ClawSettings.swift
+      - path: ../../App/ThreeDSDisplay.swift
       - path: ../../App/GameArtwork.swift
       - path: ../../App/GameFileIdentity.swift
       - path: ../../App/LibrarySavesView.swift
       - path: ../../App/GameScreen.swift
+      - path: ../../App/PerformanceLog.swift
+      - path: ../../App/ExternalDisplaySceneDelegate.swift
+      - path: ../../App/ControllerConsole.swift
       - path: ../../App/AudioActivation.swift
       - path: ../../App/GameControls.swift
       - path: ../../App/GameplayLayout.swift
+      - path: ../../App/LandscapeLayout/LandscapeScreenLayout.swift
+      - path: ../../App/LandscapeLayout/LandscapeLayoutSettings.swift
+      - path: ../../App/Cheats/CheatStore.swift
+      - path: ../../App/Cheats/CheatsOverlayView.swift
+      - path: ../../App/RetroAchievements/RetroAchievementsTypes.swift
+      - path: ../../App/RetroAchievements/RetroAchievementsKeychain.swift
+      - path: ../../App/RetroAchievements/RetroAchievementsManager.swift
+      - path: ../../App/RetroAchievements/RetroAchievementsSettingsView.swift
+      - path: ../../App/RetroAchievements/AchievementBadge.swift
+      - path: ../../App/RetroAchievements/AchievementToastView.swift
+      - path: ../../App/RetroAchievements/GameAchievementsOverlayView.swift
       - path: ../../App/HandheldControls.swift
       - path: ../../App/HandheldControlsEditor.swift
       - path: ../../App/DeltaSkinArchive.swift
@@ -61,6 +77,12 @@ targets:
       - path: ../../App/SaveStateStore.swift
       - path: ../../App/SaveStateManager.swift
       - path: ../../App/OrientationPolicy.swift
+      - path: ../../App/WiFiDropTransfer.swift
+      - path: ../../App/WiFiDropWebUI.swift
+      - path: ../../App/WiFiDropHTTPTransport.swift
+      - path: ../../App/WiFiDropServer.swift
+      - path: ../../App/WiFiDropView.swift
+      - path: ../../App/AppReviewPromptManager.swift
       - path: ../../Native/SkinArchive.cpp
       - path: ../../Native/InputMath.cpp
     info:
@@ -85,6 +107,8 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: GameController.framework
       - sdk: Metal.framework
+      - sdk: Network.framework
+      - sdk: StoreKit.framework
       - sdk: QuartzCore.framework
   FrontendUITests:
     type: bundle.ui-testing

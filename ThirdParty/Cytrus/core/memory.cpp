@@ -12,6 +12,7 @@
 #include "common/assert.h"
 #include "common/atomic_ops.h"
 #include "common/common_types.h"
+#include "common/lazy_zeroed_memory.h"
 #include "common/logging/log.h"
 #include "common/optional_helper.h"
 #include "common/settings.h"
@@ -23,6 +24,7 @@
 #include "core/gdbstub/gdbstub.h"
 #endif
 #include "core/global.h"
+#include "core/guest_ram_state.h"
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
@@ -102,9 +104,12 @@ class MemorySystem::Impl {
 public:
     // Visual Studio would try to allocate these on compile time
     // if they are std::array which would exceed the memory limit.
-    std::unique_ptr<u8[]> fcram = std::make_unique<u8[]>(Memory::FCRAM_N3DS_SIZE);
+    //
+    // Both New 3DS sizes are always reserved, so every physical address a game can form stays inside
+    // the buffer. An Old 3DS session never touches the extra 132 MB, which then costs no memory.
+    Common::LazyZeroedMemory fcram{Memory::FCRAM_N3DS_SIZE};
     std::unique_ptr<u8[]> vram = std::make_unique<u8[]>(Memory::VRAM_SIZE);
-    std::unique_ptr<u8[]> n3ds_extra_ram = std::make_unique<u8[]>(Memory::N3DS_EXTRA_RAM_SIZE);
+    Common::LazyZeroedMemory n3ds_extra_ram{Memory::N3DS_EXTRA_RAM_SIZE};
     std::unique_ptr<u8[]> dsp_ram = std::make_unique<u8[]>(Memory::DSP_RAM_SIZE);
 
     Core::System& system;
@@ -347,13 +352,22 @@ private:
     friend class boost::serialization::access;
     template <class Archive>
     void serialize(Archive& ar, const unsigned int file_version) {
-        bool save_n3ds_ram = Settings::values.is_new_3ds.GetValue();
+        // The layout is the same as in Claw 1.3.0: a flag, VRAM, then 128 MB of FCRAM for an Old
+        // 3DS or 256 MB plus the extra RAM for a New 3DS. Loading replaces the flag with the one
+        // in the state, which can describe a different console than this session.
+        const bool is_new_3ds = Settings::values.is_new_3ds.GetValue();
+        bool save_n3ds_ram = is_new_3ds;
         ar & save_n3ds_ram;
+        const auto transfer = [&ar](void* data, std::size_t size) {
+            ar& boost::serialization::make_binary_object(data, size);
+        };
         ar& boost::serialization::make_binary_object(vram.get(), Memory::VRAM_SIZE);
-        ar& boost::serialization::make_binary_object(
-            fcram.get(), save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
-        ar& boost::serialization::make_binary_object(
-            n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+        TransferGuestRam(transfer, fcram.get(),
+                         save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE,
+                         is_new_3ds ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
+        TransferGuestRam(transfer, n3ds_extra_ram.get(),
+                         save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0,
+                         is_new_3ds ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
         ar& boost::serialization::make_binary_object(dsp_ram.get(), Memory::DSP_RAM_SIZE);
         ar & cache_marker;
         ar & page_table_list;

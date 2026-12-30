@@ -32,8 +32,8 @@ handle_Blx: {
     CHECK_COND();
     // BLX register (immediate form is BlxImm); this is the ARM encoding, so
     // the block is ARM mode (Thumb BLX is ThumbBlxReg)
+    const u32 target = state_.regs[inst->branch.rm]; // BLX lr reads the old LR
     state_.regs[14] = GET_PC() + 4;
-    u32 target = state_.regs[inst->branch.rm];
     state_.thumb_mode = (target & 1) != 0;
     SET_PC(target & ~1u);
     executed += inst->ticks;

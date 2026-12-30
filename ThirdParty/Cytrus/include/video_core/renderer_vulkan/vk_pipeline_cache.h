@@ -44,6 +44,9 @@ public:
     explicit PipelineCache(const Instance& instance, Scheduler& scheduler,
                            RenderManager& renderpass_cache, DescriptorUpdateQueue& update_queue);
     ~PipelineCache();
+    void WarmFrame(bool boot = false) {
+        if (curr_disk_cache) curr_disk_cache->WarmFrame(boot);
+    }
     void WaitShaderResources() {
         shader_workers.WaitForRequests();
         pipeline_workers.WaitForRequests();
@@ -152,6 +155,8 @@ private:
     RenderManager& renderpass_cache;
     DescriptorUpdateQueue& update_queue;
 
+    const u64 driver_epoch = Claw::ShaderCache::control.Epoch();
+    u64 cache_identity{};
     Pica::Shader::Profile profile{};
     vk::UniquePipelineCache driver_pipeline_cache;
     vk::UniquePipelineLayout pipeline_layout;

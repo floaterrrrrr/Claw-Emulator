@@ -36,6 +36,24 @@ constexpr int DisplayTargetHz(bool paused, int thermal) noexcept {
     return paused || thermal >= 3 ? 30 : 60;
 }
 
+// With a lower minimum, ProMotion settles at 48 Hz and drops every fifth frame.
+constexpr int DisplayMinimumHz(int target) noexcept { return target >= 60 ? 60 : 30; }
+
+// The display link supplies the top drawable; the second DS screen asks its own
+// layer. With two, both are still in use at the next 60 Hz callback, and waiting
+// for one misses that refresh, halving DS to 30 FPS. A third is free by then.
+constexpr unsigned SecondScreenDrawables = 3;
+
+// Consoles run near, not at, 60 Hz, so frames slowly drift across the refresh.
+// There, timing jitter puts none or two frames between refreshes, over and over.
+// If the newest frame has only just arrived and the one before it is unseen, show
+// that one: the newest covers the next refresh. Fast-forward always shows the newest.
+constexpr std::chrono::milliseconds FrameSettleTime{4};
+constexpr bool ShowPreviousFrame(std::uint64_t presented, std::uint64_t previous,
+                                 std::chrono::nanoseconds newestAge, int speed) noexcept {
+    return speed == 1 && previous > presented && newestAge < FrameSettleTime;
+}
+
 class PresentationStatistics {
 public:
     struct Sample { double fps{}, worstIntervalMS{}; std::uint64_t frames{}; };

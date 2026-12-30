@@ -11,6 +11,7 @@ public:
         std::lock_guard lock(mutex_);
         running_ = true;
         paused_ = false;
+        presentation_suspended_ = false;
         work_pending_ = false;
     }
     void pause(bool paused) {
@@ -40,9 +41,21 @@ public:
         }
         condition_.notify_all();
     }
+    void suspendPresentation(bool value) {
+        {
+            std::lock_guard lock(mutex_);
+            presentation_suspended_ = value;
+            work_pending_ = true;
+        }
+        condition_.notify_all();
+    }
+    bool presentationSuspended() {
+        std::lock_guard lock(mutex_);
+        return presentation_suspended_;
+    }
     Wake waitForWork() {
         std::unique_lock lock(mutex_);
-        condition_.wait(lock, [this] { return !running_ || !paused_ || work_pending_; });
+        condition_.wait(lock, [this] { return !running_ || (!paused_ && !presentation_suspended_) || work_pending_; });
         if (!running_) return Wake::Stopped;
         if (work_pending_) {
             work_pending_ = false;
@@ -59,5 +72,6 @@ private:
     std::condition_variable condition_;
     bool running_ = false;
     bool paused_ = false;
+    bool presentation_suspended_ = false;
     bool work_pending_ = false;
 };

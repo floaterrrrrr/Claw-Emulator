@@ -76,6 +76,27 @@ int main() {
     assert(idle.wait_for(1s) == std::future_status::ready);
     assert(idle.get() == SessionGate::Wake::Stopped);
 
+    gate.begin();
+    gate.suspendPresentation(true);
+    assert(gate.waitForWork() == SessionGate::Wake::Command);
+    assert(gate.presentationSuspended());
+    auto handing_off = std::async(std::launch::async, [&] { return gate.waitForWork(); });
+    assert(handing_off.wait_for(30ms) == std::future_status::timeout);
+    gate.suspendPresentation(false);
+    assert(handing_off.wait_for(1s) == std::future_status::ready);
+    assert(handing_off.get() == SessionGate::Wake::Command);
+    assert(!gate.presentationSuspended() && gate.waitForWork() == SessionGate::Wake::Run);
+
+    gate.pause(true);
+    gate.suspendPresentation(true);
+    assert(gate.waitForWork() == SessionGate::Wake::Command);
+    gate.suspendPresentation(false);
+    assert(gate.waitForWork() == SessionGate::Wake::Command && gate.isPaused());
+    auto paused_after_handoff = std::async(std::launch::async, [&] { return gate.waitForWork(); });
+    assert(paused_after_handoff.wait_for(30ms) == std::future_status::timeout);
+    gate.stop();
+    assert(paused_after_handoff.get() == SessionGate::Wake::Stopped);
+
     // Concurrent taps cannot queue conflicting saves/restores, even after dequeue.
     Claw::StateRequestQueue requests;
     std::atomic<int> accepted{0};

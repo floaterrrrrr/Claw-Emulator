@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "MetalFXScaler.hpp"
 #include "MetalFXSpatial.hpp"
+#include "MetalPresentation.hpp"
 #include "SpatialUpscaleConfig.hpp"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <vulkan/vulkan_metal.h>
@@ -23,8 +24,11 @@ public:
     }
     bool Initialize(PFN_vkExportMetalObjectsEXT export_objects, vk::Image input,
                     u32 width, u32 height, u32 output_width, u32 output_height) {
-        extent = SpatialExtent::For2x(width, height, output_width, output_height);
-        if (!extent) return Fail("MetalFX requires exact 2x to 4x logical bounds");
+        const bool capture = config->display != nullptr;
+        if (!capture) {
+            extent = SpatialExtent::For2x(width, height, output_width, output_height);
+            if (!extent) return Fail("Invalid fixed-ratio interop bounds");
+        }
         VkExportMetalTextureInfoEXT input_info{
             .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
             .image = input, .plane = VK_IMAGE_ASPECT_COLOR_BIT};
@@ -36,39 +40,41 @@ public:
         if (input_texture.width != width || input_texture.height != height ||
             input_texture.textureType != MTLTextureType2D || input_texture.sampleCount != 1)
             return Fail("MoltenVK input texture bounds or sample count mismatch");
-        if (!textures.Initialize(queue.device, input_texture.pixelFormat, extent))
-            return Fail(textures.Error());
+        if (!capture) {
+            if (!textures.Initialize(queue.device, input_texture.pixelFormat, extent))
+                return Fail(textures.Error());
 
-        // Only these exported presentation images need standalone allocations.
-        // Guest texture cache images keep their existing logical sizes and heaps.
-        const VkExportMetalObjectCreateInfoEXT texture_export{
-            .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
-            .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT};
-        const VkImageCreateInfo image_info{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &texture_export,
-            .imageType = VK_IMAGE_TYPE_2D,
-            .format = input_texture.pixelFormat == MTLPixelFormatBGRA8Unorm
-                          ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM,
-            .extent = {output_width, output_height, 1}, .mipLevels = 1, .arrayLayers = 1,
-            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-            .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-        const VmaAllocationCreateInfo allocation_info{
-            .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        const VkResult result = vmaCreateImage(instance.GetAllocator(), &image_info, &allocation_info,
-                                               &image, &allocation, nullptr);
-        if (result != VK_SUCCESS)
-            return Fail("MoltenVK output allocation failed (VkResult " + std::to_string(result) + ")");
-        VkExportMetalTextureInfoEXT output_info{
-            .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
-            .image = image, .plane = VK_IMAGE_ASPECT_COLOR_BIT};
-        VkExportMetalObjectsInfoEXT output_export{
-            .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, .pNext = &output_info};
-        export_objects(instance.GetDevice(), &output_export);
-        output_texture = output_info.mtlTexture;
-        if (!output_texture) return Fail("MoltenVK output texture export failed");
+            // Only these exported presentation images need standalone allocations.
+            // Guest texture cache images keep their existing logical sizes and heaps.
+            const VkExportMetalObjectCreateInfoEXT texture_export{
+                .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
+                .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT};
+            const VkImageCreateInfo image_info{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &texture_export,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = input_texture.pixelFormat == MTLPixelFormatBGRA8Unorm
+                              ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM,
+                .extent = {output_width, output_height, 1}, .mipLevels = 1, .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+            const VmaAllocationCreateInfo allocation_info{
+                .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+                .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            const VkResult result = vmaCreateImage(instance.GetAllocator(), &image_info, &allocation_info,
+                                                   &image, &allocation, nullptr);
+            if (result != VK_SUCCESS)
+                return Fail("MoltenVK output allocation failed (VkResult " + std::to_string(result) + ")");
+            VkExportMetalTextureInfoEXT output_info{
+                .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
+                .image = image, .plane = VK_IMAGE_ASPECT_COLOR_BIT};
+            VkExportMetalObjectsInfoEXT output_export{
+                .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, .pNext = &output_info};
+            export_objects(instance.GetDevice(), &output_export);
+            output_texture = output_info.mtlTexture;
+            if (!output_texture) return Fail("MoltenVK output texture export failed");
 
+        }
         const VkExportMetalObjectCreateInfoEXT event_export{
             .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
             .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_SHARED_EVENT_BIT_EXT};
@@ -83,25 +89,40 @@ public:
         finished = event_info.mtlSharedEvent;
         return finished != nil || Fail("MoltenVK completion event export failed");
     }
+    bool NeedsEncode() const override {
+        return !config->display || config->display->NeedsCapture();
+    }
     bool Encode(u64 render_tick) override {
         if (config->failed.load()) return false;
-        // A transient size change uses the Vulkan blit. No MetalFX command or
-        // completion semaphore is submitted, and the healthy scaler is kept.
-        if (!textures.Matches(queue, input_texture, output_texture)) return false;
+        // The presentation path captures internal-resolution color. A fixed
+        // interop destination, when supplied, must match the exported image.
+        if (!config->display && !textures.Matches(queue, input_texture, output_texture)) return false;
         const u64 next = value + 1;
         const auto token = config;
         id<MTLSharedEvent> completion_event = finished;
-        const bool submitted = textures.Encode(queue, input_texture, output_texture,
-            rendered, render_tick, finished, next, ^(id<MTLCommandBuffer> command) {
-                if (command.status == MTLCommandBufferStatusError) {
-                    const char* reason = command.error.localizedDescription.UTF8String;
-                    token->Fail(std::string{"Metal GPU execution failed: "} + (reason ? reason : "unknown error"));
-                    // A failed command must not leave Vulkan waiting forever.
-                    if (completion_event.signaledValue < next)
-                        completion_event.signaledValue = next;
-                }
-            });
-        if (!submitted) return Fail(textures.Error());
+        auto complete = ^(id<MTLCommandBuffer> command) {
+            if (command.status == MTLCommandBufferStatusError) {
+                const char* reason = command.error.localizedDescription.UTF8String;
+                token->Fail(std::string{"Metal GPU execution failed: "} + (reason ? reason : "unknown error"));
+                // A failed command must not leave Vulkan waiting forever.
+                if (completion_event.signaledValue < next)
+                    completion_event.signaledValue = next;
+            }
+        };
+        if (config->display) {
+            @autoreleasepool {
+                id<MTLCommandBuffer> snapshot = [queue commandBuffer];
+                if (!snapshot) return false;
+                [snapshot encodeWaitForEvent:rendered value:render_tick];
+                if (!config->display->Capture(snapshot, input_texture)) return false;
+                [snapshot encodeSignalEvent:finished value:next];
+                [snapshot addCompletedHandler:complete];
+                [snapshot commit];
+            }
+        } else if (!textures.Encode(queue, input_texture, output_texture,
+                                   rendered, render_tick, finished, next, complete)) {
+            return Fail(textures.Error());
+        }
         value = next;
         config->encoded.store(true);
         return true;
@@ -149,7 +170,7 @@ public:
         export_objects(instance.GetDevice(), &objects);
         device = device_info.mtlDevice;
         rendered = event_info.mtlSharedEvent;
-        if (!SupportsSpatialScaler(device)) { config->Fail("MetalFX unsupported by graphics device"); return false; }
+        if (!device || (!config->display && !SupportsSpatialScaler(device))) { config->Fail("MetalFX unsupported by graphics device"); return false; }
         if (!rendered) { config->Fail("MoltenVK render event export failed"); return false; }
         queue = [device newCommandQueue];
         queue.label = @"Claw MetalFX presentation";
@@ -162,7 +183,7 @@ public:
             config->Fail("Unsupported MetalFX presentation format: " + vk::to_string(format));
             return {};
         }
-        if (!SpatialExtent::For2x(width, height, output_width, output_height)) {
+        if (!config->display && !SpatialExtent::For2x(width, height, output_width, output_height)) {
             config->Fail("MetalFX bounds: input " + std::to_string(width) + "x" + std::to_string(height) +
                          ", output " + std::to_string(output_width) + "x" + std::to_string(output_height));
             return {};

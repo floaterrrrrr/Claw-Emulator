@@ -5,6 +5,7 @@
 #pragma once
 
 #include <mutex>
+#include <limits>
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -24,7 +25,8 @@ public:
     void Create(u32 width, u32 height, vk::SurfaceKHR surface, bool low_refresh_rate);
 
     /// Acquires the next image in the swapchain.
-    bool AcquireNextImage();
+    bool AcquireNextImage(u64 timeout = std::numeric_limits<u64>::max());
+    bool NeedsRecreation() const { return needs_recreation; }
 
     /// Presents the current image and move to the next one
     void Present();

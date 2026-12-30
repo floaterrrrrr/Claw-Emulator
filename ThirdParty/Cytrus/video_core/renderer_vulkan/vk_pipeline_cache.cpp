@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/pipeline_worker_policy.h"
 #include "video_core/renderer_vulkan/descriptor_binding_range.h"
 #include "VulkanPipelineBlob.hpp"
+#include "ParallelLoader/Telemetry.hpp"
 #include "common/scm_rev.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -140,6 +141,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
           instance, vk::ShaderStageFlagBits::eVertex,
           GLSL::GenerateTrivialVertexShader(instance.IsShaderClipDistanceSupported(), true)} {
     scheduler.RegisterOnDispatch([this] { update_queue.Flush(); });
+    const auto uuid = instance.GetPipelineCacheUUID();
+    cache_identity = Claw::ShaderCache::DeviceVersion(
+        Claw::ShaderCache::AppVersion(), Common::g_shader_cache_version, instance.GetVendorID(),
+        instance.GetDeviceID(), instance.GetDriverVersion(), {uuid.data(), uuid.size()});
     profile = Pica::Shader::Profile{
         .enable_accurate_mul = false,
         .has_separable_shaders = true,
@@ -326,7 +331,8 @@ void PipelineCache::LoadDriverPipelineDiskCache(
     };
 
     // Try to load existing pipeline cache if disk cache is enabled and directories exist
-    if (!Settings::values.use_disk_shader_cache || !EnsureDirectories()) {
+    auto job = Claw::ShaderCache::control.Acquire(driver_epoch);
+    if (!job || !Settings::values.use_disk_shader_cache || !EnsureDirectories()) {
         load_cache(false);
         return;
     }
@@ -359,7 +365,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
     }
 
     const auto payload = Claw::DecodePipelineBlob(cache_data, Common::g_shader_cache_version,
-                                                   instance.GetDriverVersion());
+                                                   instance.GetDriverVersion(), cache_identity);
     if (!payload || !IsCacheValid(*payload)) {
         LOG_WARNING(Render_Vulkan, "Pipeline cache invalid, removing");
         cache_file.Close();
@@ -376,9 +382,12 @@ void PipelineCache::LoadDriverPipelineDiskCache(
     load_cache(true);
 }
 
-void PipelineCache::SaveDriverPipelineDiskCache() {
+void PipelineCache::SaveDriverPipelineDiskCache() try {
+    // Owner is quiescent during background saves and teardown.
+    for (const auto& cache : disk_caches) cache->SavePredictions();
     // Save Vulkan pipeline cache
-    if (!Settings::values.use_disk_shader_cache || !driver_pipeline_cache) {
+    auto job = Claw::ShaderCache::control.Acquire(driver_epoch);
+    if (!job || !Settings::values.use_disk_shader_cache || !driver_pipeline_cache) {
         return;
     }
 
@@ -391,9 +400,11 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
     auto task = std::make_unique<PipelineWriteTask>(PipelineWriteTask{
         cache_file_path,
         Claw::EncodePipelineBlob(cache_data, Common::g_shader_cache_version,
-                                  instance.GetDriverVersion()),
+                                  instance.GetDriverVersion(), cache_identity),
     });
     WritePipelineBlobFile(task.release());
+} catch (...) {
+    LOG_WARNING(Render_Vulkan, "Skipping unavailable pipeline cache snapshot");
 }
 
 void PipelineCache::LoadDiskCache(const std::atomic_bool& stop_loading,
@@ -487,6 +498,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
         return false;
     }
 
+    curr_disk_cache->Observe(pipeline->Key());
     const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline);
     const bool pipeline_dirty = (current_pipeline != pipeline) || is_dirty;
     const auto descriptor_range = ChangedDescriptorRange(
@@ -595,7 +607,10 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
 
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
+                const auto start = Claw::Perf::Clock::now();
                 pipeline->WaitDone();
+                Claw::Perf::frames.Record(&Claw::Perf::Window::pipelineWait,
+                                          Claw::Perf::Milliseconds(start));
             }
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
         }
@@ -716,7 +731,7 @@ bool PipelineCache::IsCacheValid(std::span<const u8> data) const {
 
     vk::PipelineCacheHeaderVersionOne header;
     std::memcpy(&header, data.data(), sizeof(header));
-    if (header.headerSize < sizeof(header)) {
+    if (header.headerSize < sizeof(header) || header.headerSize > data.size()) {
         LOG_ERROR(Render_Vulkan, "Pipeline cache failed validation: Invalid header length");
         return false;
     }

@@ -20,7 +20,7 @@ for task_archive_source in Native/SevenZipSDK/*.c Native/ROMArchiveImport.c Thir
     if [[ "$task_archive_source" == Native/SevenZipSDK/* ]]; then
         task_archive_flags=(-DZ7_PPMD_SUPPORT -DZ7_EXTRACT_ONLY)
     fi
-    "$task_archive_cc" -std=c11 -O2 "${task_archive_flags[@]}" \
+    "$task_archive_cc" -std=c11 -O2 ${task_archive_flags[@]+"${task_archive_flags[@]}"} \
         -I. -IThirdParty/SharedDependencies/Sources/miniz/include \
         -c "$task_archive_source" -o "$task_archive_object"
     task_archive_objects+=("$task_archive_object")

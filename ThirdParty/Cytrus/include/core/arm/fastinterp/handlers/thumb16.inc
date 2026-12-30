@@ -882,13 +882,13 @@ handle_ThumbPush: {
     // count/base_off/wb_delta (== -count*4) precomputed at decode
     u32 addr = state_.regs[13] + inst->lsm.base_off;
     state_.regs[13] = addr;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
     bool same_page = (addr >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         for (int i = 0; i < 16; i++) {
             if (reglist & (1 << i)) {
                 u32 val = state_.regs[i];
@@ -896,6 +896,7 @@ handle_ThumbPush: {
                 addr += 4;
             }
         }
+        ObserveStore(base_page);
     } else {
         for (int i = 0; i < 16; i++) {
             if (reglist & (1 << i)) {
@@ -914,13 +915,13 @@ handle_ThumbPop: {
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[13];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     const u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
     bool same_page = (addr >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         for (int i = 0; i < 16; i++) {
             if (reglist & (1 << i)) {
                 u32 loaded_val;
@@ -952,17 +953,17 @@ handle_ThumbPop: {
 
 handle_ThumbLdmia: {
     const u8 rn = inst->lsm.rn;
-    const u8 reglist = inst->lsm.reg_list;
+    const u16 reglist = inst->lsm.reg_list;
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[rn];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     const u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
     bool same_page = (addr >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         for (int i = 0; i < 8; i++) {
             if (reglist & (1 << i)) {
                 u32 loaded_val;
@@ -990,17 +991,17 @@ handle_ThumbLdmia: {
 
 handle_ThumbStmia: {
     const u8 rn = inst->lsm.rn;
-    const u8 reglist = inst->lsm.reg_list;
+    const u16 reglist = inst->lsm.reg_list;
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[rn];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
     bool same_page = (addr >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         for (int i = 0; i < 8; i++) {
             if (reglist & (1 << i)) {
                 u32 val = state_.regs[i];
@@ -1008,6 +1009,7 @@ handle_ThumbStmia: {
                 addr += 4;
             }
         }
+        ObserveStore(base_page);
     } else {
         for (int i = 0; i < 8; i++) {
             if (reglist & (1 << i)) {
@@ -1042,7 +1044,7 @@ handle_ThumbB: {
 handle_ThumbSwi: {
     // Same tick-flush and context-reload dance as handle_Swi (arm_misc.inc)
     SET_PC(GET_PC() + inst->inst_size);
-    SYNC_PC();
+    SyncState();
     {
         u32 svc_num = inst->imm32 & 0xFF;
         executed += inst->ticks;
@@ -1050,8 +1052,10 @@ handle_ThumbSwi: {
         executed = 0;
 
         svc_context_->CallSVC(svc_num);
+        code_tracker_.Advance(); // The kernel can write or remap any code.
     }
-    local_pc = state_.regs[15];
+    state_ = context_;
+    local_pc = context_.PC();
     goto done;
 }
 

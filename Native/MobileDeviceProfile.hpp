@@ -23,17 +23,20 @@ struct MobileGraphicsProfile {
     int cpu_clock{100}; // Guest timing, never host CPU utilisation.
 };
 
+constexpr int MaximumResolution(MobileDeviceCapabilities caps) noexcept {
+    constexpr uint64_t GiB = 1024 * MiB;
+    if (caps.simulator || !caps.physical_memory_bytes || caps.physical_memory_bytes <= 3 * GiB)
+        return 1;
+    if (caps.physical_memory_bytes <= 4 * GiB || (caps.iphone_generation && caps.iphone_generation <= 12))
+        return 2;
+    if (!caps.apple8_or_newer || caps.physical_memory_bytes < 7 * GiB)
+        return 3;
+    return 4;
+}
 constexpr MobileGraphicsProfile SelectMobileGraphicsProfile(MobileDeviceCapabilities caps) noexcept {
-    // A12/A13 and low-memory phones start at native resolution. Model numbers
-    // identify a baseline, not a promise about a particular game's frame rate.
-    if (caps.simulator || (caps.iphone_generation && caps.iphone_generation <= 12) ||
-        (caps.physical_memory_bytes && caps.physical_memory_bytes <= 3 * 1024 * MiB))
-        return {1, 0, 100};
-    // Keep the automatic profile at native 2x even on recent phones. The old
-    // 2x -> 4x MetalFX default quadrupled both presentation buffers and added
-    // a scaling pass on every presented frame. Users can still select it in
-    // manual graphics settings when they prefer sharper output to headroom.
-    return {2, 0, 100};
+    const bool limited = caps.simulator || (caps.iphone_generation && caps.iphone_generation <= 12) ||
+                         caps.physical_memory_bytes <= 4 * 1024 * MiB;
+    return {limited ? 1 : 2, 0, 100};
 }
 struct MobileMemoryProfile {
     bool legacy_gpu{};

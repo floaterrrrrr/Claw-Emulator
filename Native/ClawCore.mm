@@ -5,9 +5,18 @@
 #include "SessionCleanup.hpp"
 #include "SpatialUpscaleConfig.hpp"
 #include "MobileTransitionCache.hpp"
+#include "MobilePresentation.hpp"
 #include "PerformanceWindow.hpp"
 #include "FrameworkProbe.hpp"
-#include "MetalFXSpatial.hpp"
+#include "MetalPresentation.hpp"
+#include "ShaderCache/Storage.hpp"
+#include "DisplayTelemetry.hpp"
+#include "ParallelLoader/ParallelBoot.hpp"
+#include "ParallelLoader/Telemetry.hpp"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "MobileDeviceProfile.hpp"
 #include "RestorePresentation.hpp"
 #include "audio_core/coreaudio_sink.h"
 #include "configuration.h"
@@ -26,6 +35,7 @@
 #include "core/loader/loader.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
+#include "core/cheats/cheats.h"
 #include <cmath>
 #include <array>
 #include <atomic>
@@ -52,6 +62,8 @@ bool IsRunningFromTerminal() { return false; }
 }
 
 namespace {
+std::atomic<int> activeResolution{1};
+std::atomic<bool> memoryPressure{false};
 SessionGate gate;
 Claw::SessionControls controls;
 std::mutex previewMutex;
@@ -101,6 +113,10 @@ bool sessionLoaded = false;
 bool inputsInitialized = false;
 std::atomic<bool> requestedDisableRightEyeRender{false};
 std::atomic<bool> requestedAsyncShaderCompilation{true};
+std::atomic<bool> reloadCheatsRequested{false};
+std::atomic<uint64_t> reloadCheatsTitleID{0};
+std::atomic<bool> activeCheatsFlag{false};
+std::atomic_bool presentationDrained{false};
 std::mutex inputMutex;
 std::string launchStagePath;
 
@@ -292,16 +308,30 @@ int Claw3DSExtractCIA(const char* source, const char* destination) {
     return output.Close() ? 0 : 4;
 }
 
+// A kernel hint only. Never retain a second ROM/state buffer or bypass
+// title, revision and decompression budget checks in the actual reader.
+void ClawAdviseLaunchRead(const char* path) {
+    if (!path || !Claw::Boot::CanOverlap(os_proc_available_memory())) return;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return;
+    struct stat info{};
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0) {
+        struct radvisory hint{0, static_cast<int>(std::min<off_t>(info.st_size, 1024 * 1024))};
+        (void)fcntl(fd, F_RDADVISE, &hint);
+    }
+    close(fd);
+}
+
 int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void* bottomLayer,
-             int resolution, int cpuClock, bool asyncShaders, int upscaleInput) {
+             int resolution, int cpuClock, bool asyncShaders, int displayOptions) {
     Claw3DSStop();
     lastError.clear();
     { std::lock_guard lock(workerErrorMutex); workerError.clear(); }
     controls.reset();
     Claw::restore_presentation.Reset();
     { std::lock_guard lock(previewMutex); savedPreview.clear(); savedPreviewSlot = 0; }
-    controls.restoreStarted = [] { Claw::restore_presentation.Begin(); };
-    controls.restoreWarmed = [] { Claw::restore_presentation.Warmed(); };
+    controls.restoreStarted = [] { Claw::restore_presentation.Begin(); Claw3DSResetDisplay(); };
+    controls.restoreWarmed = [] { Claw::restore_presentation.Warmed(); Claw3DSResetDisplay(); };
     controls.restoreBudget = [](const std::string& path) {
         FileUtil::IOFile file(path, "rb");
         const auto size = file.GetSize();
@@ -358,6 +388,14 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
 #endif
         launchStagePath = dataRoot + "last-3ds-launch.txt";
         RecordLaunchStage("Data directory ready");
+        id<MTLDevice> device = ((__bridge CAMetalLayer*)topLayer).device;
+        auto presentation = Claw::Boot::PrepareDisplay(displayOptions != 0, os_proc_available_memory(),
+            [device, displayOptions] {
+                @autoreleasepool {
+                    Claw::Perf::Stage timer{"Metal initialization"};
+                    return Claw::MakeMetalPresentation(device, displayOptions);
+                }
+            });
         RecordLaunchStage("Checking embedded FFmpeg frameworks");
         ProbeBundledFFmpeg(dataRoot);
         RecordLaunchStage("FFmpeg framework preflight finished");
@@ -375,7 +413,8 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         NSURL* support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
                           inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
         NSURL* shaders = [support URLByAppendingPathComponent:@"ShaderCache" isDirectory:YES];
-        if (shaders) {
+        if (auto migration = Claw::ShaderCache::control.Acquire(Claw::ShaderCache::control.Epoch());
+            migration && shaders) {
             NSString* oldShaders = [NSString stringWithUTF8String:FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir).c_str()];
             bool migrated = true;
             if ([NSFileManager.defaultManager fileExistsAtPath:oldShaders] &&
@@ -414,11 +453,13 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
             lastError = "The core's data directory does not match this app's EmulationData directory.";
             return -1;
         }
+        Claw::Perf::Stage preparation{"ROM preparation"};
         FileUtil::IOFile romFile(rom, "rb");
         if (!romFile.IsOpen() || romFile.GetSize() < 0x200) {
             lastError = "The imported game file is unreadable or incomplete. Reimport it from Files.";
             return -1;
         }
+        preparation.Next("driver and display setup");
         if (!initialized) {
             RecordLaunchStage("Initializing core configuration");
             Config{};
@@ -436,18 +477,20 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         RecordLaunchStage("MoltenVK loaded; preparing display layers");
         ownedTopLayer = (__bridge CAMetalLayer*)topLayer;
         ownedBottomLayer = (__bridge CAMetalLayer*)bottomLayer;
-        Claw::ConfigureSpatialUpscale(upscaleInput);
-        if (const auto config = Claw::GetSpatialUpscaleConfig()) {
-            if (!Claw::SupportsSpatialScaler(ownedTopLayer.device) ||
-                !Claw::SupportsSpatialScaler(ownedBottomLayer.device))
-                config->Fail("MetalFX unsupported by display device");
+        const int scale = std::clamp(resolution, 1, Claw3DSMaximumResolution());
+        Claw::displayTelemetry.BeginSession();
+        auto display = presentation.get();
+        if (ownedTopLayer.device != device) {
+            // A route change during preflight must never publish a pipeline
+            // created for the previous device.
+            display.reset();
+            display = Claw::MakeMetalPresentation(ownedTopLayer.device, displayOptions);
         }
-        const bool requestedUpscale = upscaleInput == 2 || upscaleInput == 3;
-        const int internalScale = requestedUpscale
-            ? (Claw::SpatialUpscaleInputScale() ? 2 : 4) : resolution;
-        applyProfile(internalScale, cpuClock, asyncShaders);
-        // Preserve the requested internal scale through both display surfaces.
-        const int scale = requestedUpscale ? 4 : Claw3DSPresentationScale(resolution);
+        const int captureScale = display ? scale : 0;
+        Claw::ConfigureSpatialUpscale(captureScale, std::move(display));
+        activeResolution.store(scale);
+        memoryPressure.store(false);
+        applyProfile(scale, cpuClock, asyncShaders);
         Claw::mobile_base_presentation_scale.store(scale);
         if (!ownedTopLayer.device || !ownedBottomLayer.device ||
             ownedTopLayer.drawableSize.width != 400 * scale ||
@@ -458,6 +501,7 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
             Claw3DSStop();
             return -1;
         }
+        preparation.Next("Vulkan and frontend setup");
         RecordLaunchStage("Creating Vulkan windows");
         topWindow = std::make_unique<EmulationWindow_Vulkan>(static_cast<CA::MetalLayer*>(topLayer),
                          false, driver, 240 * scale, 400 * scale);
@@ -471,15 +515,16 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         inputsInitialized = true;
         sessionLoaded = true;
         RecordLaunchStage("Loading 3DS core and ROM");
+        preparation.Next("ROM and core load");
         auto result = system.Load(*topWindow, rom, bottomWindow.get());
+        preparation.Next("emulation worker startup");
         if (result != Core::System::ResultStatus::Success) {
             lastError = loadError(result);
             Claw3DSStop();
             return static_cast<int>(result);
         }
-        RecordLaunchStage("Loading persistent shader resources");
-        system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(false, nullptr);
-        Claw::restore_presentation.Warmed();
+        // The guest starts paused. SessionControls warms the renderer that
+        // actually runs, after Continue has had a chance to replace it.
         RecordLaunchStage("3DS core loaded; starting emulation worker");
         loadedTitle.store(system.StateTitle());
         fps.store(0);
@@ -487,6 +532,8 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
         runtimeStatus.store(0);
         AudioCore::SetCoreAudioPaused(false);
         gate.begin();
+        presentationDrained.store(false);
+        Claw::mobile_external_presentation.store(false);
         gate.pause(true);
         AudioCore::SetCoreAudioPaused(true);
         active.store(true);
@@ -502,6 +549,18 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                 bool firstSample = true;
                 try {
                     while (gate.waitForWork() != SessionGate::Wake::Stopped) {
+                        if (gate.presentationSuspended()) {
+                            if (!presentationDrained.load()) {
+                                system.GPU().Renderer().WaitForPresentationIdle();
+                                presentationDrained.store(true);
+                            }
+                            continue;
+                        }
+                        if (presentationDrained.exchange(false)) {
+                            auto& renderer = system.GPU().Renderer();
+                            renderer.NotifySurfaceChanged(false);
+                            renderer.NotifySurfaceChanged(true);
+                        }
                         const bool paused = gate.isPaused();
                         auto& settings = Settings::values;
                         const bool disableRightEye =
@@ -531,24 +590,38 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                             // teardown still persists the latest cache.
                             FinishPipelineCacheBackgroundTask();
                         }
-                        const int requested_heat = Claw::mobile_requested_thermal_state.load(std::memory_order_relaxed);
+                        // A memory warning requests the same immediate reduction and
+                        // recovery hysteresis as critical heat, on the core owner only.
+                        const int requested_heat = memoryPressure.exchange(false) ? 3 :
+                            Claw::mobile_requested_thermal_state.load(std::memory_order_relaxed);
                         const int previous_heat = Claw::mobile_applied_thermal_state.load(std::memory_order_relaxed);
                         if (requested_heat >= 2 || previous_heat >= 2) {
                             const int applied_heat = thermal.Observe(requested_heat, std::chrono::steady_clock::now());
                             if (applied_heat != previous_heat)
                                 Claw::mobile_applied_thermal_state.store(applied_heat, std::memory_order_relaxed);
-                            int restored_scale = preferred_resolution;
-                            if (applied_heat == 0) {
-                                if (const auto config = Claw::GetSpatialUpscaleConfig(); config && config->failed.load())
-                                    restored_scale = 4;
-                            }
-                            const int target_scale = Claw::ThermalRenderScale(restored_scale,
+                            const int target_scale = Claw::ThermalRenderScale(preferred_resolution,
                                 Claw::mobile_base_presentation_scale.load(), applied_heat);
-                            if (Settings::values.resolution_factor.GetValue() != target_scale)
+                            if (Settings::values.resolution_factor.GetValue() != target_scale ||
+                                applied_heat != previous_heat) {
+                                // RasterizerCache unregisters scaled surfaces at TickFrame.
+                                // Force both presentation slots to redraw even for a static scene.
+                                auto& renderer = system.GPU().Renderer();
+                                renderer.WaitForPresentationIdle();
                                 Settings::values.resolution_factor.SetValue(target_scale);
+                                activeResolution.store(target_scale);
+                                renderer.InvalidatePresentationCache();
+                                Claw3DSResetDisplay();
+                            }
+                        }
+                        if (reloadCheatsRequested.exchange(false)) {
+                            const u64 target_title = reloadCheatsTitleID.load(std::memory_order_relaxed);
+                            system.CheatEngine().ReloadCheatFile(target_title != 0 ? target_title : loadedTitle.load());
+                            activeCheatsFlag.store(system.CheatEngine().HasActiveCheats(), std::memory_order_relaxed);
                         }
                         if (paused) { wasPaused = true; continue; }
                         if (wasPaused) {
+                            activeCheatsFlag.store(system.CheatEngine().HasActiveCheats(), std::memory_order_relaxed);
+                            controls.prepareForRun(system);
                             system.GPU().Renderer().InvalidatePresentationCache();
                             // A pause is not evidence of a slow interpreter.
                             // Exclude menu/background time from the rate sample.
@@ -556,6 +629,7 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                             static_cast<void>(system.frame_limiter.TakePacingStats());
                             { std::lock_guard lock(performanceMutex); performanceSample = {}; performanceWindow.Reset(); }
                             lastSample = std::chrono::steady_clock::now();
+                            Claw::Perf::frames.Reset();
                             wasPaused = false;
                         }
                         if (firstLoop) RecordLaunchStage("Entering first 3DS RunLoop");
@@ -587,6 +661,15 @@ int Claw3DSLoad(const char* rom, const char* dataDirectory, void* topLayer, void
                                     Settings::values.async_presentation.GetValue()};
                                 performanceWindow.Add(stats.emulation_speed,
                                     std::chrono::duration<double>(now - lastSample).count());
+                            }
+                            if (controls.speedMultiplier.load() > 1) {
+                                os_log_debug(OS_LOG_DEFAULT,
+                                    "Claw FF %dx achieved %.2fx system %.1f fps work %.2f ms "
+                                    "swap %.2f ms GPU emulation %.2f ms limiter sleep %.2f ms",
+                                    controls.speedMultiplier.load(), stats.emulation_speed, stats.system_fps,
+                                    stats.time_vblank_interval * 1000, stats.time_swap * 1000,
+                                    stats.time_gpu * 1000, pacing.calls ?
+                                        pacing.actual_sleep_seconds * 1000 / pacing.calls : 0.0);
                             }
                             fps.store(stats.game_fps);
                             speed.store(stats.emulation_speed);
@@ -646,6 +729,8 @@ void Claw3DSStop() {
     controls.joinStateWorker();
     { std::lock_guard lock(previewMutex); std::vector<u8>{}.swap(savedPreview); savedPreviewSlot = 0; }
     loadedTitle.store(0);
+    activeCheatsFlag.store(false);
+    reloadCheatsRequested.store(false);
     std::lock_guard lock(inputMutex);
     if (sessionLoaded) {
         Core::System::GetInstance().Shutdown();
@@ -665,6 +750,9 @@ void Claw3DSStop() {
     bottomWindow.reset();
     ownedTopLayer = nil;
     ownedBottomLayer = nil;
+    presentationDrained.store(false);
+    Claw::mobile_external_presentation.store(false);
+    Claw3DSResetDisplay();
     Claw::ConfigureSpatialUpscale(0);
     // No open core/cache/audio/presentation worker can be using these files now.
     Claw::CleanupSessionArtifacts(sessionSysdata, sessionStates);
@@ -673,10 +761,16 @@ void Claw3DSStop() {
 }
 
 void Claw3DSPause(bool paused) {
+    Claw::displayTelemetry.Reset();
     AudioCore::SetCoreAudioPaused(paused);
     gate.pause(paused);
     if (paused) gate.notifyWork(); // Record the pause boundary before sleeping.
 }
+void Claw3DSSetPresentationSuspended(bool suspended, bool external) {
+    if (!suspended) Claw::mobile_external_presentation.store(external);
+    gate.suspendPresentation(suspended);
+}
+bool Claw3DSPresentationIsDrained() { return presentationDrained.load(); }
 void Claw3DSRequestPipelineCacheSave() {
     if (!active.load()) return;
     if (pipelineCacheBackgroundTask == UIBackgroundTaskInvalid) {
@@ -698,7 +792,17 @@ void Claw3DSSetAsyncShaderCompilation(bool enabled) {
     requestedAsyncShaderCompilation.store(enabled, std::memory_order_relaxed);
     gate.notifyWork();
 }
+void Claw3DSReloadCheats(uint64_t titleID) {
+    reloadCheatsTitleID.store(titleID, std::memory_order_relaxed);
+    reloadCheatsRequested.store(true, std::memory_order_relaxed);
+    gate.notifyWork();
+}
+bool Claw3DSHasActiveCheats() {
+    return activeCheatsFlag.load(std::memory_order_relaxed);
+}
 void Claw3DSMemoryPressure() {
+    memoryPressure.store(true);
+    gate.notifyWork();
     Claw::ReleaseTransitionCache();
     std::lock_guard lock(previewMutex);
     std::vector<u8>{}.swap(savedPreview); savedPreviewSlot = 0;
@@ -714,6 +818,10 @@ void Claw3DSSetSpeed(int multiplier) {
     std::lock_guard lock(inputMutex);
     if (!active.load()) return;
     const int selected = multiplier == 2 || multiplier == 4 ? multiplier : 1;
+#if CLAW_ENABLE_METALFX
+    // Invalidate queued midpoints immediately, even between display ticks.
+    if (controls.speedMultiplier.load() != selected) Claw3DSResetDisplay();
+#endif
     controls.speedMultiplier.store(selected);
     AudioCore::SetCoreAudioSpeed(selected);
     gate.notifyWork();
@@ -770,6 +878,11 @@ void Claw3DSTouch(float x, float y, bool down) {
     }
 }
 double Claw3DSFPS() { return fps.load(); }
+ClawFrameTimes ClawTakeFrameTimes() {
+    const auto s = Claw::frameIntervals.Take();
+    return {s.frames, s.slow, s.averageMS, s.worstMS};
+}
+void ClawResetFrameTimes() { Claw::frameIntervals.Reset(); }
 double Claw3DSSpeed() { return speed.load(); }
 const char* Claw3DSPerformanceReport() {
     PerformanceSample sample;
@@ -800,6 +913,79 @@ const char* Claw3DSPerformanceReport() {
         sample.stats.time_hle_ipc * 1000, sample.stats.time_gpu * 1000,
         sample.stats.time_swap * 1000, sample.resolution, sample.cpu_clock, sample.metalfx);
     return report;
+}
+int Claw3DSMaximumResolution() { return Claw::MaximumResolution(Claw::GetMobileDeviceCapabilities()); }
+int Claw3DSActiveResolution() { return activeResolution.load(); }
+void Claw3DSSetFrameGeneration120Hz(bool enabled) { Claw::SetFrameGeneration120Hz(enabled); }
+void Claw3DSWarmMetalPipelines() { Claw::WarmMetalPresentation(); }
+void Claw3DSSetPredictiveShaderCaching(bool enabled) {
+    Claw::ShaderCache::control.Enable(enabled);
+}
+static Claw::ShaderCache::Storage ShaderStorage() {
+    auto root = [](NSSearchPathDirectory directory) -> std::filesystem::path {
+        NSURL* url = [NSFileManager.defaultManager URLsForDirectory:directory
+                                              inDomains:NSUserDomainMask].firstObject;
+        return url.fileSystemRepresentation ?: "";
+    };
+    return {root(NSCachesDirectory), root(NSApplicationSupportDirectory), root(NSDocumentDirectory)};
+}
+int64_t Claw3DSShaderCacheSize() try {
+    const auto result = ShaderStorage().Scan();
+    return result.ok ? static_cast<int64_t>(result.bytes) : -1;
+} catch (...) { return -1; }
+bool Claw3DSClearShaderCache() try {
+    return ShaderStorage().Clear(Claw::ShaderCache::control);
+} catch (...) { return false; }
+bool Claw3DSDisplayTick(void* layer, double timestamp, double period) {
+    auto config = Claw::GetSpatialUpscaleConfig();
+    return layer && config && config->display && !config->failed.load() &&
+           !Claw::MobileThermallyLimited() &&
+           config->display->Tick((__bridge CAMetalLayer*)layer, timestamp, period,
+                                 controls.speedMultiplier.load() == 1);
+}
+bool Claw3DSConsumeRefreshRequest() {
+    return Claw::displayTelemetry.refreshRequested.exchange(false);
+}
+bool Claw3DSConsumePhaseResyncRequest() {
+    return Claw::displayTelemetry.phaseResyncRequested.exchange(false);
+}
+void Claw3DSResetDisplay() {
+    Claw::displayTelemetry.Reset();
+    if (auto config = Claw::GetSpatialUpscaleConfig(); config && config->display)
+        config->display->Reset(true);
+}
+int Claw3DSActiveEffects() {
+    auto config = Claw::GetSpatialUpscaleConfig();
+    return config && config->display && !config->failed.load() && !Claw::MobileThermallyLimited()
+        ? config->display->ActiveEffects() : 0;
+}
+ClawDisplayStats Claw3DSDisplayStats() {
+    const auto config = Claw::GetSpatialUpscaleConfig();
+    auto display = config && !config->failed.load() ? config->display : nullptr;
+    const bool hot = Claw::MobileThermallyLimited();
+    const bool overlay = display && !hot && display->Visible();
+    const auto now = Claw::DisplayNow();
+    const auto& events = Claw::displayTelemetry;
+    const auto sample = events.Read(now, overlay);
+    thread_local char diagnostics[320];
+    diagnostics[0] = 0;
+#ifndef NDEBUG
+    // Include 30-to-60 in the internal per-second trace even on a 60 Hz
+    // phone. The release HUD consumes only the actual presentation counts.
+    if (display && (Claw::FrameGeneration120HzEnabled() || events.LowRateActive(now))) {
+        const double since = events.since.load();
+        auto count = [&](const auto& stream) { return stream.Count(now, since); };
+        std::snprintf(diagnostics, sizeof(diagnostics),
+            "1s ticks %u · capture %u · real %u · emitted %u · skip_overwritten %u · skip_gap %u · skip_drawable %u · "
+            "skip_budget %u · cut %u · cadence %u · late ticks %u / saturated %u · total init/reset/retry %u/%u/%u",
+            count(events.ticks), count(events.captures), count(events.real), count(events.generated), count(events.overwritten), count(events.gap),
+            count(events.drawable), count(events.budget), count(events.cut), count(events.cadence),
+            count(events.late), count(events.saturated), events.initializations.load(), events.seeds.load(), events.retries.load());
+    }
+#endif
+    const char* bypass = hot ? "thermal" : !display ? "fallback: device" : nullptr;
+    return {double(sample.game), double(sample.display), double(sample.generated), double(sample.pacing),
+            bypass ? bypass : display->FrameStatus(), bypass ? bypass : display->SpatialStatus(), diagnostics};
 }
 bool Claw3DSMetalFXSupported() { return Claw::GetMobileDeviceCapabilities().metalfx_supported; }
 int Claw3DSMetalFXStatus() { return Claw::SpatialUpscaleStatus(); }

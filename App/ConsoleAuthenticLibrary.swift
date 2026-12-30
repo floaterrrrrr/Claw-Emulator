@@ -18,6 +18,10 @@ struct ConsoleAuthenticLibrary: View {
     let onCover: (Game) -> Void
     let onRemoveCover: (Game) -> Void
     let onDelete: (Game) -> Void
+    var onPickPhoto: (Game) -> Void = { _ in }
+    var onResetCover: (Game) -> Void = { _ in }
+    var onFetchBoxArt: (Game) -> Void = { _ in }
+    var latestSavePreviews: [UUID: URL] = [:]
     @State private var visible: [Game] = []
     @AppStorage("consoleSort") private var sortName = ConsoleSort.recent.rawValue
     @AppStorage("showLibraryPlaytime") private var showPlaytime = true
@@ -112,7 +116,7 @@ struct ConsoleAuthenticLibrary: View {
         ForEach(visible) { game in
             Button { withAnimation(motion) { selectedID = game.id } } label: {
                 HStack(spacing: 10) {
-                    GameCoverArtwork(game: game, fill: false).frame(width: 34, height: 38)
+                    GameCoverArtwork(game: game, fill: false, previewURL: latestSavePreviews[game.id]).frame(width: 34, height: 38)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     Text(ConsoleCatalog.displayName(game.name)).font(.subheadline.weight(game.id == selectedID ? .semibold : .regular))
                         .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -124,6 +128,8 @@ struct ConsoleAuthenticLibrary: View {
                                 in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(game.id == selectedID ? accent : .clear, lineWidth: 1))
             }.buttonStyle(ConsolePressStyle()).id(game.id)
+                .controllerGame(game.id, launch: { if !busy { onLaunch(game, true) } })
+                .controllerPreferredFocus(game.id == selectedID)
                 .accessibilityLabel(ConsoleCatalog.displayName(game.name))
                 .accessibilityHint("Select. Hold for game options.")
                 .accessibilityAddTraits(game.id == selectedID ? .isSelected : [])
@@ -151,7 +157,7 @@ struct ConsoleAuthenticLibrary: View {
         }.consolePanel()
     }
     private func artwork(_ game: Game, side: CGFloat) -> some View {
-        GameCoverArtwork(game: game, fill: false).frame(width: side, height: side)
+        GameCoverArtwork(game: game, fill: false, previewURL: latestSavePreviews[game.id]).frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accent.opacity(0.85), lineWidth: 1))
             .consoleNeon(accent)
@@ -171,12 +177,15 @@ struct ConsoleAuthenticLibrary: View {
             Label(resumeSlots[game.id] == nil && game.lastPlayed == nil ? "Play" : "Continue", systemImage: "play.fill")
                 .frame(maxWidth: .infinity)
         }.buttonStyle(ClawPrimaryButton()).disabled(busy).accessibilityIdentifier("continueGame")
+            .controllerGame(game.id)
             .contextMenu { gameActions(game) }
     }
     @ViewBuilder private func gameActions(_ game: Game) -> some View {
         if resumeSlots[game.id] != nil { Button("Start from boot", systemImage: "power") { onLaunch(game, false) } }
         ConsoleGameActions(game: game, onFavorite: onFavorite, onCover: onCover,
-                           onRemoveCover: onRemoveCover, onDelete: onDelete)
+                           onRemoveCover: onRemoveCover, onDelete: onDelete,
+                           onPickPhoto: onPickPhoto, onResetCover: onResetCover,
+                           onFetchBoxArt: onFetchBoxArt)
     }
     private var footer: some View {
         HStack {

@@ -16,8 +16,8 @@
 
 namespace Cheats {
 
-// Luma3DS uses this interval for applying cheats, so to keep consistent behavior
-// we use the same value
+// Cheats run from the GPU's VBlank. This event no longer applies them, but save states list it among
+// the pending events by name, so it must stay registered for older states to load.
 constexpr u64 run_interval_ticks = 50'000'000;
 
 CheatEngine::CheatEngine(Core::System& system_) : system{system_} {}
@@ -106,15 +106,44 @@ void CheatEngine::LoadCheatFile(u64 title_id) {
     }
 }
 
-void CheatEngine::RunCallback([[maybe_unused]] std::uintptr_t user_data, s64 cycles_late) {
-    {
+void CheatEngine::ReloadCheatFile(u64 title_id) {
+    if (title_id == 0) {
         std::unique_lock lock{cheats_list_mutex};
-        for (const auto& cheat : cheats_list) {
-            if (cheat->IsEnabled()) {
-                cheat->Execute(system, process_id);
-            }
+        loaded_title_id.reset();
+        cheats_list.clear();
+        return;
+    }
+    const std::string cheat_dir = FileUtil::GetUserPath(FileUtil::UserPath::CheatsDir);
+    if (!FileUtil::IsDirectory(cheat_dir)) {
+        FileUtil::CreateDir(cheat_dir);
+    }
+    const std::string filepath = fmt::format("{}{:016X}.txt", cheat_dir, title_id);
+    auto gateway_cheats = GatewayCheat::LoadFile(filepath);
+    std::unique_lock lock{cheats_list_mutex};
+    loaded_title_id = title_id;
+    cheats_list = std::move(gateway_cheats);
+}
+
+bool CheatEngine::HasActiveCheats() const {
+    std::shared_lock lock{cheats_list_mutex};
+    for (const auto& cheat : cheats_list) {
+        if (cheat && cheat->IsEnabled()) {
+            return true;
         }
     }
+    return false;
+}
+
+void CheatEngine::ApplyFrame() {
+    std::unique_lock lock{cheats_list_mutex};
+    for (const auto& cheat : cheats_list) {
+        if (cheat && cheat->IsEnabled()) {
+            cheat->Execute(system, process_id);
+        }
+    }
+}
+
+void CheatEngine::RunCallback([[maybe_unused]] std::uintptr_t user_data, s64 cycles_late) {
     system.CoreTiming().ScheduleEvent(run_interval_ticks - cycles_late, event);
 }
 

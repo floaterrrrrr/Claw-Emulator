@@ -11,8 +11,7 @@ private struct DeviceProfileSummary: Sendable {
     let memoryGB: Int
     let cpu: String
     let resolution: Int
-    let metalFX: Int
-    var rendering: String { metalFX == 2 ? "2× → 4× · MetalFX" : "Native \(resolution)×" }
+    var rendering: String { ThreeDSDisplay.resolutions[resolution] }
     static let current: DeviceProfileSummary = {
         let identifier = String(cString: Claw3DSDeviceModel())
         let names = [
@@ -41,7 +40,7 @@ private struct DeviceProfileSummary: Sendable {
         return DeviceProfileSummary(identifier: identifier, name: name,
             memoryGB: Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded()),
             cpu: cpuName(identifier),
-            resolution: Int(Claw3DSDefaultResolution()), metalFX: Int(Claw3DSDefaultMetalFXInput()))
+            resolution: Int(Claw3DSDefaultResolution()))
     }()
     private static func cpuName(_ identifier: String) -> String {
 #if targetEnvironment(simulator)
@@ -70,24 +69,23 @@ private struct DeviceProfileSummary: Sendable {
 
 struct ClawSettings: View {
     @AppStorage("proportionalBottomScreen") private var proportionalBottomScreen = false
+    @AppStorage("adaptStandardSkinsToDuoFold") private var adaptStandardSkinsToDuoFold = true
     var games: [Game] = []
     let exporting: Bool
     let onImportKeys: () -> Void
     let onExport: () -> Void
+    var fetchingBoxArt = false
+    var onFetchMissingBoxArt: () -> Void = {}
+    @AppStorage("onlineBoxArtEnabled") private var onlineBoxArtEnabled = false
     @AppStorage("clawAccent") private var accentName = ClawAccent.orange.rawValue
     @AppStorage("clawCustomAccentRGB") private var customRGB = ClawAccent.defaultCustomRGB
     @AppStorage("clawAppearance") private var appearance = ClawAppearance.dark.rawValue
     @AppStorage("clawLibraryInterface") private var libraryInterface = ConsoleLibraryInterface.modern.rawValue
-    @AppStorage("automaticGraphicsProfile") private var automatic = true
-    @AppStorage("resolution") private var resolution = 2
-    @AppStorage("metalFXInput") private var metalFX = 2
-    @AppStorage("cpuClock") private var clock = 100
-    @AppStorage("disableRightEyeRender") private var disableRightEyeRender = false
-    @AppStorage("asyncShaderCompilation") private var asyncShaderCompilation = true
     @AppStorage("gameVolume") private var volume = 1.0
     @AppStorage("controllerSkin") private var skin = true
     @AppStorage("gameOrientation") private var orientation = GameplayOrientation.automatic.rawValue
-    @AppStorage("showGameStats") private var stats = true
+    @AppStorage(LandscapeLayoutPreferences.presetKey) private var landscapePresetRaw = DualScreenLandscapePreset.sideBySide.rawValue
+    @AppStorage(LandscapeLayoutPreferences.swapShortcutKey) private var swapShortcutRaw = DualScreenSwapShortcut.l3.rawValue
     @AppStorage("controlHaptics") private var haptics = true
     @AppStorage("controlOpacity") private var opacity = 0.85
     @AppStorage("autosaveEnabled") private var autosave = true
@@ -98,12 +96,31 @@ struct ClawSettings: View {
                 ConsolePageHeading(title: "Settings", subtitle: "Make Claw yours.", symbol: "gearshape.fill")
                 section("YOUR LIBRARY") {
                     NavigationLink { SkinSettingsView(games: games, showsBack: true) } label: {
-                        row("Skins", "Portrait and landscape layouts", "gamecontroller")
+                        row("Skins", "Portrait and landscape layouts", "tshirt")
                     }.accessibilityIdentifier("settingsSkins")
                     Divider()
                     NavigationLink { ConsoleLibrarySettings() } label: {
                         row("Library & status", "Playtime, clock, battery and feedback", "slider.horizontal.3")
                     }
+                }
+                section("COVER ARTWORK") {
+                    Toggle("Download Box Art Automatically", isOn: $onlineBoxArtEnabled)
+                        .accessibilityIdentifier("onlineBoxArtEnabled")
+                    Divider()
+                    Button(action: onFetchMissingBoxArt) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "arrow.down.circle").font(.title3).frame(width: 28)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(fetchingBoxArt ? "Fetching Missing Box Art…" : "Fetch Missing Box Art")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Downloads public retail covers on-device from Libretro's thumbnail database.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if fetchingBoxArt { ProgressView() }
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.disabled(fetchingBoxArt || games.isEmpty)
+                        .accessibilityIdentifier("settingsFetchBoxArt")
                 }
                 VStack(spacing: 18) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -144,11 +161,11 @@ struct ClawSettings: View {
                 }.clawCard()
                 section("PLAY YOUR WAY") {
                     NavigationLink { graphics } label: {
-                        row("Graphics", automatic ? "Automatic · \(DeviceProfileSummary.current.name)" : "Manual · \(resolution)×", "gamecontroller")
+                        row("Graphics", "3DS display and performance", "sparkles.tv")
                     }.accessibilityIdentifier("settingsGraphics")
                     Divider()
                     NavigationLink { controls } label: {
-                        row("Controls & skins", skin ? "Obsidian" : "Standard controls", "gamecontroller")
+                        row("Controls & skins", skin ? "Skins enabled" : "Standard controls", "gamecontroller")
                     }
                     Divider()
                     NavigationLink { HandheldControlsSettingsPage() } label: {
@@ -158,6 +175,10 @@ struct ClawSettings: View {
                     NavigationLink { audio } label: { row("Audio", "Mix with your music", "speaker.wave.2") }
                 }
                 section("YOUR PROGRESS") {
+                    NavigationLink { RetroAchievementsSettingsView() } label: {
+                        row("RetroAchievements", "For DS, GBA, GBC, GB & NES", "trophy")
+                    }.accessibilityIdentifier("settingsRetroAchievements")
+                    Divider()
                     NavigationLink { saveSettings } label: {
                         row("Save states", autosave ? "Auto Save every \(autosaveMinutes) \(autosaveMinutes == 1 ? "minute" : "minutes")" : "Auto Save off", "clock.arrow.circlepath")
                     }
@@ -201,54 +222,7 @@ struct ClawSettings: View {
     }
     private var graphics: some View {
         ConsoleSettingsPage(title: "Graphics", subtitle: "Built around your device.", symbol: "sparkles.tv") {
-            ClawSettingsSection(title: "Rendering", footer: "Applies to 3DS games on your next launch. Other systems use their native resolution.") {
-                Toggle("Automatic device settings", isOn: $automatic)
-            }
-            ClawSettingsSection(title: "Your device") {
-                Text(DeviceProfileSummary.current.name).font(.headline)
-                Divider()
-                LabeledContent("Memory", value: "\(DeviceProfileSummary.current.memoryGB) GB")
-                LabeledContent("CPU", value: DeviceProfileSummary.current.cpu)
-                LabeledContent("Recommended", value: DeviceProfileSummary.current.rendering)
-            }
-            ClawSettingsSection(title: "Resolution", footer: automatic ? "Managed by your device profile." : "MetalFX uses a 2× input to produce a 4× image.") {
-                ConsoleSegments(values: Array(1...4), selection: Binding(get: {
-                    automatic ? DeviceProfileSummary.current.resolution : resolution
-                }, set: { resolution = $0 })) { "\($0)×" }
-                    .disabled(automatic || (Claw3DSMetalFXSupported() && metalFX != 0))
-            }
-            ClawSettingsSection(title: "MetalFX", footer: Claw3DSMetalFXSupported() ? nil : "MetalFX is unavailable on this device.") {
-                ConsoleSegments(values: [0, 2], selection: Binding(get: {
-                    Claw3DSMetalFXSupported() ? (automatic ? DeviceProfileSummary.current.metalFX : metalFX) : 0
-                }, set: { metalFX = $0 })) { $0 == 0 ? "Off" : "2× → 4×" }
-                    .disabled(automatic || !Claw3DSMetalFXSupported())
-            }
-            ClawSettingsSection(title: "Emulated CPU", footer: "Changes the emulated CPU clock. Underclocking may cause freezes. JIT remains disabled.") {
-                ConsoleSegments(values: [100, 75], selection: Binding(get: { automatic ? 100 : clock }, set: { clock = $0 })) {
-                    $0 == 100 ? "100% · recommended" : "75% · experimental"
-                }.disabled(automatic)
-            }
-            ClawSettingsSection(title: "3DS Performance", footer: "Skips unused 3D right-eye rendering for a major 3DS performance boost. Turn off if you see visual glitches or screen jitter.") {
-                Toggle("Disable Right Eye Rendering", isOn: $disableRightEyeRender)
-                    .onChange(of: disableRightEyeRender) { _, newValue in
-                        Claw3DSSetDisableRightEyeRender(newValue)
-                    }
-            }
-            ClawSettingsSection(title: "", footer: "Compiles new 3DS shaders in the background to reduce stutter. Some effects may briefly pop in on first sight.") {
-                Toggle("Async Shader Compilation", isOn: $asyncShaderCompilation)
-                    .onChange(of: asyncShaderCompilation) { _, newValue in
-                        Claw3DSSetAsyncShaderCompilation(newValue)
-                    }
-            }
-            Button {
-                automatic = true; resolution = Int(Claw3DSDefaultResolution())
-                metalFX = Int(Claw3DSDefaultMetalFXInput()); clock = 100
-                asyncShaderCompilation = true
-                disableRightEyeRender = false
-            } label: {
-                Label("Restore recommended settings", systemImage: "arrow.counterclockwise")
-                    .frame(maxWidth: .infinity)
-            }.buttonStyle(ClawPrimaryButton())
+            UnifiedGraphicsSettingsSections()
         }
     }
     private var controls: some View {
@@ -258,10 +232,25 @@ struct ClawSettings: View {
                 ConsoleSegments(values: GameplayOrientation.allCases.map(\.rawValue), selection: $orientation) {
                     GameplayOrientation(rawValue: $0)?.title ?? $0
                 }
+                Divider()
+                LandscapeLayoutPickerSection(
+                    preset: Binding(
+                        get: { DualScreenLandscapePreset(rawValue: landscapePresetRaw) ?? .sideBySide },
+                        set: { landscapePresetRaw = $0.rawValue }
+                    ),
+                    swapShortcut: Binding(
+                        get: { DualScreenSwapShortcut(rawValue: swapShortcutRaw) ?? .l3 },
+                        set: { swapShortcutRaw = $0.rawValue }
+                    )
+                )
             }
             ClawSettingsSection(title: "Skin & layout") {
                 Toggle("Proportional Bottom Screen", isOn: $proportionalBottomScreen)
                 Text("3DS only. Matches the displays’ pixel scale without cropping; may reduce the main display to fit your layout.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                Toggle("Adapt standard skins to Duo fold", isOn: $adaptStandardSkinsToDuoFold)
+                Text("Adapts imported single-screen and dual-screen skins across a horizontal fold hinge.")
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()
                 NavigationLink { SkinSettingsView(games: games, showsBack: true) } label: {
@@ -272,14 +261,12 @@ struct ClawSettings: View {
                     ClawSettingsRow(title: "Game Boy controls", symbol: "dpad", subtitle: "Screen and button layout")
                 }
                 Divider()
-                Toggle("Obsidian controls", isOn: $skin)
+                Toggle("Use controller skins", isOn: $skin)
                 Divider()
                 ClawSettingsSlider(title: "Skin control opacity", value: $opacity, range: 0.35...1)
             }
             ClawSettingsSection(title: "Feedback") {
                 Toggle("Control haptics", isOn: $haptics)
-                Divider()
-                Toggle("Show performance", isOn: $stats)
             }
         }
     }
@@ -377,6 +364,174 @@ struct ClawSettings: View {
     private func legalLink(_ title: String, resource: String, symbol: String) -> some View {
         NavigationLink { LegalDocumentView(title: title, resource: resource) } label: {
             ClawSettingsRow(title: title, symbol: symbol)
+        }
+    }
+}
+
+extension ThreeDSDisplay {
+    static var canGenerateFrames: Bool {
+        if #available(iOS 26.0, *) { return Claw3DSFrameGenerationSupported() }
+        return false
+    }
+    static func current(store: UserDefaults = .standard) -> Self {
+        Self(recommended: Int(Claw3DSDefaultResolution()),
+             maximum: Int(Claw3DSMaximumResolution()), spatialSupported: Claw3DSMetalFXSupported(),
+             framesSupported: canGenerateFrames, store: store)
+    }
+    static func current(for gameID: UUID, store: UserDefaults = .standard) -> Self {
+        current(store: store)
+    }
+}
+
+struct UnifiedGraphicsSettingsSections: View {
+    var isInGame: Bool = false
+    var system: GameSystem = .threeDS
+    var currentSessionText: String? = nil
+    var onPerformanceHUDChanged: ((Bool) -> Void)? = nil
+
+    @AppStorage("automaticGraphicsProfile") private var automatic = true
+    @AppStorage("cpuClock") private var clock = 100
+    @AppStorage("disableRightEyeRender") private var disableRightEyeRender = false
+    @AppStorage("asyncShaderCompilation") private var asyncShaderCompilation = true
+    @AppStorage(ThreeDSDisplay.predictiveKey) private var predictiveShaderCachingEnabled = true
+    @AppStorage(ThreeDSDisplay.performanceHUDKey) private var showPerformanceHUD = true
+
+    var body: some View {
+        Group {
+            if let currentSessionText {
+                ClawSettingsSection(title: "Current session", footer: system == .threeDS
+                    ? "Resolution, FXAA, MetalFX, and CPU clock changes apply on your next game launch."
+                    : "The complete image is scaled from its native resolution.") {
+                    Label(currentSessionText, systemImage: "display")
+                        .font(.subheadline.weight(.medium)).textSelection(.enabled)
+                }
+            }
+            ClawSettingsSection(title: "Overlay") {
+                Toggle(isOn: $showPerformanceHUD) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Performance HUD")
+                        Text("Show live FPS. Pause for full graphics details.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("performanceHUDToggle")
+                .onChange(of: showPerformanceHUD) { _, newValue in
+                    onPerformanceHUDChanged?(newValue)
+                }
+            }
+            if !isInGame || system == .threeDS {
+                ClawSettingsSection(title: "Rendering", footer: isInGame
+                    ? "Synced with Settings → Graphics. Changes apply on your next launch."
+                    : "Applies to 3DS games on your next launch. Other systems use their native resolution.") {
+                    Toggle("Automatic CPU clock", isOn: $automatic)
+                }
+                ClawSettingsSection(title: "Your device") {
+                    Text(DeviceProfileSummary.current.name).font(.headline)
+                    Divider()
+                    LabeledContent("Memory", value: "\(DeviceProfileSummary.current.memoryGB) GB")
+                    LabeledContent("CPU", value: DeviceProfileSummary.current.cpu)
+                    LabeledContent("Recommended", value: DeviceProfileSummary.current.rendering)
+                }
+                ThreeDSDisplaySettings(isInGame: isInGame)
+                ClawSettingsSection(title: "Emulated CPU", footer: "Changes the emulated CPU clock. Underclocking may cause freezes. JIT remains disabled.") {
+                    ConsoleSegments(values: [100, 75], selection: Binding(get: { automatic ? 100 : clock }, set: { clock = $0 })) {
+                        $0 == 100 ? "100% · recommended" : "75% · experimental"
+                    }.disabled(automatic)
+                }
+                ClawSettingsSection(title: "3DS Performance", footer: "Skips unused 3D right-eye rendering for a major 3DS performance boost. Turn off if you see visual glitches or screen jitter.") {
+                    Toggle("Disable Right Eye Rendering", isOn: $disableRightEyeRender)
+                        .onChange(of: disableRightEyeRender) { _, newValue in
+                            Claw3DSSetDisableRightEyeRender(newValue)
+                        }
+                }
+                ClawSettingsSection(title: "", footer: "Compiles new 3DS shaders in the background to reduce stutter. Some effects may briefly pop in on first sight.") {
+                    Toggle("Async Shader Compilation", isOn: $asyncShaderCompilation)
+                        .onChange(of: asyncShaderCompilation) { _, newValue in
+                            Claw3DSSetAsyncShaderCompilation(newValue)
+                        }
+                }
+                ShaderCacheSettings(enabled: $predictiveShaderCachingEnabled)
+                Button {
+                    ThreeDSDisplay.restoreRecommended(in: .standard)
+                    Claw3DSSetDisableRightEyeRender(false)
+                    Claw3DSSetAsyncShaderCompilation(true)
+                    Claw3DSSetPredictiveShaderCaching(true)
+                    Claw3DSSetFrameGeneration120Hz(false)
+                } label: {
+                    Label("Restore recommended settings", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(ClawPrimaryButton())
+            }
+        }
+        .onAppear { ThreeDSDisplay.migrate(.standard) }
+    }
+}
+
+struct ThreeDSDisplaySettings: View {
+    var isInGame: Bool = false
+    @AppStorage(ThreeDSDisplay.scaleKey) private var scale: Int = ThreeDSDisplay.legacyScale(.standard)
+    @AppStorage(ThreeDSDisplay.spatialKey) private var spatial: Int = ThreeDSDisplay.legacySpatial(.standard)
+    @AppStorage(ThreeDSDisplay.aaKey) private var aa: Int = 0
+    @AppStorage(ThreeDSDisplay.framesKey) private var frames: Int = 0
+    @AppStorage(ThreeDSDisplay.frames120HzKey) private var frames120Hz: Bool = false
+
+    private static var supports120HzDisplay: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }
+            .max() ?? 0 >= 120
+    }
+
+    init(isInGame: Bool = false) {
+        self.isInGame = isInGame
+    }
+
+    private func setting(_ title: String, _ value: Binding<Int>, _ labels: [String]) -> some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 4)
+            Picker(title, selection: value) {
+                ForEach(labels.indices, id: \.self) { index in
+                    Text(labels[index]).tag(index)
+                }
+            }.labelsHidden().pickerStyle(.menu)
+        }
+    }
+
+    var body: some View {
+        ClawSettingsSection(title: "3DS Display", footer: isInGame
+            ? "Synced with Settings → Graphics. Restart the game for resolution, FXAA, or MetalFX changes to take effect. Auto uses 2× on higher-memory devices."
+            : "Applies on next launch. Auto uses 2× on higher-memory devices. Heat or memory pressure can reduce the scale. MetalFX upscales the top screen only when needed.") {
+            setting("3DS Internal Resolution", $scale,
+                    Array(ThreeDSDisplay.resolutions.prefix(Int(Claw3DSMaximumResolution()) + 1)))
+            Divider()
+            setting("Anti-Aliasing", $aa, ["Off", "FXAA"])
+            if Claw3DSMetalFXSupported() {
+                Divider()
+                setting("MetalFX Spatial", $spatial, ["Off", "On"])
+            }
+        }
+        if ThreeDSDisplay.canGenerateFrames {
+            ClawSettingsSection(title: "MetalFX", footer: "iOS 26+ · Interpolates 30 FPS games to 60 FPS by default. Fast HUD elements and text may shimmer.") {
+                Toggle("Frame Generation", isOn: Binding(
+                    get: { frames == 1 }, set: { frames = $0 ? 1 : 0 }))
+                if frames == 1 && Self.supports120HzDisplay {
+                    Divider()
+                    Toggle(isOn: $frames120Hz) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Allow 120 Hz (60 → 120)")
+                            Text("Interpolates 60 FPS games to 120 Hz on ProMotion displays. Uses more battery and increases heat.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("allow120HzFrameGen")
+                    .onChange(of: frames120Hz) { _, enabled in
+                        Claw3DSSetFrameGeneration120Hz(enabled)
+                        NotificationCenter.default.post(name: ThreeDSDisplay.frameGen120ChangedNotification, object: enabled)
+                    }
+                }
+            }
         }
     }
 }

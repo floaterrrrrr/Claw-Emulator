@@ -45,8 +45,19 @@ import Foundation
         container.replaceSubrange(0x2AC0..<0x3CC0, with: icon)
         try container.write(to: url)
         let extracted = try GameFileIdentity.iconRGBA(at: url); assert(extracted == decoded)
+        let utf16Title = Array("Pokémon™ Y".utf16)
+        for (idx, unit) in utf16Title.enumerated() {
+            let pos = 0x600 + 0x08 + 0x280 + idx * 2
+            container[pos] = UInt8(unit & 0xFF)
+            container[pos + 1] = UInt8(unit >> 8)
+        }
+        try container.write(to: url)
+        let extractedSMDHTitle = try GameFileIdentity.embeddedTitle(at: url)
+        assert(extractedSMDHTitle == "Pokémon™ Y")
         container[0x18F] = 0; try container.write(to: url)
         let encrypted = try GameFileIdentity.iconRGBA(at: url); assert(encrypted == nil) // never reinterpret encrypted bytes
+        let encryptedTitle = try GameFileIdentity.embeddedTitle(at: url)
+        assert(encryptedTitle == nil)
         var homebrew = Data(repeating: 0, count: 0x4000)
         homebrew.replaceSubrange(0..<4, with: Data("3DSX".utf8))
         homebrew[4] = 0x2C // header size
@@ -61,6 +72,45 @@ import Foundation
         try homebrew.write(to: url)
         let oversizedHomebrewIcon = try GameFileIdentity.iconRGBA(at: url)
         assert(oversizedHomebrewIcon == nil)
-        print("PASS: NCCH/NCSD title IDs, bounded SMDH icons including homebrew, RGB565 decoding and encrypted-icon guard")
+
+        // NDS 32x32 4bpp banner icon + English banner title + dominant accent RGB extraction.
+        let ndsURL = root.appendingPathComponent("game.nds")
+        var nds = Data(repeating: 0, count: 0x680)
+        nds[0x68] = 0x00; nds[0x69] = 0x02 // bannerOffset = 0x200
+        nds.replaceSubrange(0xC0..<0xC4, with: Data([0x24, 0xFF, 0xAE, 0x51]))
+        nds[0x200] = 0x01; nds[0x201] = 0x00 // banner version 1
+        // Palette at 0x420: index 0 transparent, index 1 pure red (0x001F), index 2 pure green (0x03E0)
+        nds[0x422] = 0x1F; nds[0x423] = 0x00
+        nds[0x424] = 0xE0; nds[0x425] = 0x03
+        // Tile 0 pixel (0,0) = index 1, pixel (1,0) = index 2 -> byte 0x21; rest index 0
+        nds[0x220] = 0x21
+        let ndsBannerTitle = Array("New SUPER MARIO BROS.\nNintendo".utf16)
+        for (idx, unit) in ndsBannerTitle.enumerated() {
+            let pos = 0x200 + 0x340 + idx * 2
+            nds[pos] = UInt8(unit & 0xFF)
+            nds[pos + 1] = UInt8(unit >> 8)
+        }
+        try nds.write(to: ndsURL)
+        let ndsIcon = try GameFileIdentity.embeddedIconData(at: ndsURL)!
+        assert(ndsIcon.width == 32 && ndsIcon.height == 32 && ndsIcon.rgba.count == 32 * 32 * 4)
+        assert(Array(ndsIcon.rgba[0..<4]) == [255, 0, 0, 255])
+        assert(Array(ndsIcon.rgba[4..<8]) == [0, 255, 0, 255])
+        assert(Array(ndsIcon.rgba[8..<12]) == [0, 0, 0, 0])
+        let ndsTitle = try GameFileIdentity.embeddedTitle(at: ndsURL)
+        assert(ndsTitle == "New SUPER MARIO BROS.")
+
+        nds[0x69] = 0xFF // truncated banner offset
+        try nds.write(to: ndsURL)
+        let truncatedIcon = try GameFileIdentity.ndsIconRGBA(at: ndsURL)
+        assert(truncatedIcon == nil)
+
+        var orangeRGBA = [UInt8](repeating: 0, count: 4 * 4 * 4)
+        for p in 0..<16 {
+            orangeRGBA[p * 4] = 240; orangeRGBA[p * 4 + 1] = 110; orangeRGBA[p * 4 + 2] = 20; orangeRGBA[p * 4 + 3] = 255
+        }
+        assert(GameFileIdentity.dominantAccentRGB(rgba: Data(orangeRGBA), width: 4, height: 4) == 0xF06E14)
+        assert(GameFileIdentity.dominantAccentRGB(rgba: Data(repeating: 0, count: 4 * 4 * 4), width: 4, height: 4) == nil)
+
+        print("PASS: NCCH/NCSD title IDs, bounded SMDH + NDS icons, RGB565/4bpp decoding, dominant accent color and encrypted-icon guard")
     }
 }

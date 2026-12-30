@@ -22,8 +22,8 @@ struct SaveTransferError: LocalizedError {
 actor SaveStateStore {
     private let directory: URL
     init(directory: URL) { self.directory = directory }
-    private func stem(_ title: UInt64) -> String { String(format: "%016llX", title) }
-    func file(_ title: UInt64, _ slot: Int) -> URL {
+    private nonisolated func stem(_ title: UInt64) -> String { String(format: "%016llX", title) }
+    nonisolated func file(_ title: UInt64, _ slot: Int) -> URL {
         directory.appendingPathComponent(String(format: "%@.%02d.cst", stem(title), slot))
     }
     private func metadata(_ title: UInt64) -> URL {

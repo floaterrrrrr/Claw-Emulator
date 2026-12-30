@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include "core/arm/fastinterp/fastinterp_types.h"
 
@@ -17,7 +18,7 @@ namespace Core::FastInterp {
 // O(1) lookups with no per-entry allocation), with LRU replacement.
 
 /// Number of sets in the cache (power of 2)
-/// 4096 sets * 4 ways * ~660 bytes per block = ~10MB cache
+/// 4096 sets * 4 ways * ~808 bytes per block = ~13 MB per core
 constexpr size_t CACHE_SETS = 4096;
 
 /// Number of ways per set (associativity)
@@ -28,6 +29,50 @@ constexpr size_t CACHE_SIZE = CACHE_SETS * CACHE_WAYS;
 
 /// Invalid tag marker (a guest PC of 0xFFFFFFFF can never be a real block start)
 constexpr u32 INVALID_TAG = 0xFFFFFFFF;
+
+/// Decides when a cached block must be compared with guest memory again.
+///
+/// Within one epoch, the only writer that can change code is this CPU's own
+/// direct store. Such stores test Contains() and advance the epoch on a hit.
+/// Every other writer (SVC, DMA, GPU, cheat, state restore, remap, the other
+/// core) runs outside Dispatch or behind a slow access, and each of those
+/// boundaries advances the epoch. No such writer has to report its range, so
+/// one that uses a raw host pointer cannot leave stale code behind.
+class CodeTracker {
+public:
+    u64 Epoch() const {
+        return epoch_;
+    }
+    void Advance() {
+        ++epoch_;
+    }
+
+    /// Record a host page that backs decoded code. Host pages identify physical
+    /// memory, so a store through any virtual alias finds the same entry.
+    void Mark(const u8* page) {
+        pages_[Index(page)] = 1;
+    }
+    /// Collisions only cause an unnecessary comparison, never a missed one.
+    bool Contains(const u8* page) const {
+        return pages_[Index(page)] != 0;
+    }
+
+    /// Only valid together with BlockCache::Clear().
+    void Clear() {
+        pages_.fill(0);
+        Advance();
+    }
+
+private:
+    // One entry per 4 KiB page of 256 MiB, the largest FCRAM.
+    static constexpr size_t PAGES = size_t{1} << 16;
+    static size_t Index(const u8* page) {
+        return (reinterpret_cast<std::uintptr_t>(page) >> FASTINTERP_PAGE_BITS) & (PAGES - 1);
+    }
+
+    u64 epoch_{1};
+    std::array<u8, PAGES> pages_{};
+};
 
 /// Set-associative block cache with LRU replacement
 class BlockCache {
@@ -47,25 +92,32 @@ public:
     }
 
     /// Invalidate cache entries whose decoded range intersects [start_addr, start_addr+length)
-    void InvalidateRange(u32 start_addr, u32 length) {
+    void InvalidateRange(u32 start_addr, std::size_t length) {
         if (length == 0) {
             return;
         }
-        const u64 end_addr = static_cast<u64>(start_addr) + length;
+        constexpr u64 address_space = u64{1} << 32;
+        const u64 end_addr = length >= address_space - start_addr
+                                 ? address_space : static_cast<u64>(start_addr) + length;
+        // A final halfword/word at the top of memory has an exclusive end
+        // of zero in the guest. Count it as 2^32 when testing for overlap.
+        const auto overlaps = [start_addr](const BasicBlock& block) {
+            return block.end_pc > start_addr || block.end_pc < block.start_pc;
+        };
 
         // CRO relocation and instruction-cache SVCs frequently patch only one
         // word. Every overlapping decoded block starts within this bounded
         // window. Probe those exact hashed PCs rather than
-        // fetching 16K block headers spread over ~10 MB for each patched word.
+        // fetching 16K block headers spread over ~13 MB for each patched word.
         const u32 first_start = start_addr >= MAX_BLOCK_GUEST_BYTES
                                     ? start_addr - MAX_BLOCK_GUEST_BYTES + 1
                                     : 0;
         if (length <= 256) {
-            for (u64 pc = first_start; pc < end_addr && pc <= UINT32_MAX; ++pc) {
+            for (u64 pc = first_start; pc < end_addr && pc < INVALID_TAG; ++pc) {
                 const u32 base = GetSetIndex(static_cast<u32>(pc)) * CACHE_WAYS;
                 for (u32 way = 0; way < CACHE_WAYS; ++way) {
                     const u32 index = base + way;
-                    if (tags_[index] == pc && blocks_[index].end_pc > start_addr) {
+                    if (tags_[index] == pc && overlaps(blocks_[index])) {
                         InvalidateEntry(index);
                     }
                 }
@@ -79,7 +131,7 @@ public:
             if (tags_[i] == INVALID_TAG || tags_[i] < first_start || tags_[i] >= end_addr) {
                 continue;
             }
-            if (blocks_[i].end_pc > start_addr) {
+            if (overlaps(blocks_[i])) {
                 InvalidateEntry(i);
             }
         }
@@ -87,6 +139,8 @@ public:
 
     /// Look up a block by PC (returns nullptr if not found)
     BasicBlock* Lookup(u32 pc) {
+        if (pc == INVALID_TAG)
+            return nullptr;
         u32 set_idx = GetSetIndex(pc);
         u32 base = set_idx * CACHE_WAYS;
 
@@ -121,6 +175,7 @@ public:
         block.end_pc = pc;
         block.inst_count = 0;
         block.exec_count = 0;
+        block.code_valid = false;
         block.flags = 0;
         block.chain_target = nullptr;
 

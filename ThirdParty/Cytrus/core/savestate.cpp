@@ -3,6 +3,9 @@
 // Refer to the license.txt file included.
 
 #include <chrono>
+#if CLAW_ENABLE_METALFX
+#include "ParallelLoader/Telemetry.hpp"
+#endif
 #include <sstream>
 #include <zstd.h>
 #include <lodepng.h>
@@ -225,6 +228,9 @@ void WriteStateSnapshot(StateSnapshot snapshot, const std::string& path) {
 }
 
 std::string ReadStateSnapshot(const std::string& path, u64 expected_title) {
+#if CLAW_ENABLE_METALFX
+    Claw::Perf::Stage timer{"save read and validation"};
+#endif
     FileUtil::IOFile file(path, "rb");
     const auto size = file.GetSize();
     if (!file || size <= sizeof(CSTHeader) || size > 256ULL * 1024 * 1024)
@@ -243,6 +249,9 @@ std::string ReadStateSnapshot(const std::string& path, u64 expected_title) {
     if (expanded == ZSTD_CONTENTSIZE_ERROR || expanded == ZSTD_CONTENTSIZE_UNKNOWN ||
         expanded > 512ULL * 1024 * 1024)
         throw std::runtime_error("The save state compression header is invalid.");
+#if CLAW_ENABLE_METALFX
+    timer.Next("save decompression");
+#endif
     // Decompress into the final archive buffer, avoiding a second full-size
     // allocation/copy on memory-constrained phones.
     std::string contents(expanded, '\0');

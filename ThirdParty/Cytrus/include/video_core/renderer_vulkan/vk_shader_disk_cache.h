@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "ShaderCache/Predictions.hpp"
+#include "ShaderCache/Control.hpp"
 #include <mutex>
 #include <optional>
 #include <unordered_set>
@@ -40,6 +42,11 @@ public:
         const Pica::RegsInternal& regs);
 
     GraphicsPipeline* GetPipeline(const PipelineInfo& info);
+    void Observe(u64 key) {
+        if (predictions && Claw::ShaderCache::control.Allowed(cache_epoch)) predictions->Observe(key);
+    }
+    void WarmFrame(bool boot);
+    void SavePredictions() noexcept;
 
     u64 GetProgramID() const {
         return title_id;
@@ -49,7 +56,7 @@ private:
     static constexpr std::size_t SOURCE_FILE_HASH_LENGTH = 64;
     using SourceFileCacheVersionHash = std::array<u8, SOURCE_FILE_HASH_LENGTH>;
 
-    static SourceFileCacheVersionHash GetSourceFileCacheVersionHash();
+    SourceFileCacheVersionHash GetSourceFileCacheVersionHash() const;
 
     enum class CacheFileType : u32 {
         VS_CACHE = 0,
@@ -157,7 +164,7 @@ private:
         static constexpr u32 MAX_ENTRY_SIZE = 4 * 1024 * 1024;
 
         struct CacheEntryFooter {
-            static constexpr u8 ENTRY_VERSION = 0x24;
+            static constexpr u8 ENTRY_VERSION = 0x25;
             union {
                 u32 first_word{};
 
@@ -165,7 +172,7 @@ private:
                 BitField<8, 24, u32> entry_id;
             };
             u32 entry_size{};
-            u64 reserved{};
+            u64 checksum{};
         };
         static_assert(sizeof(CacheEntryFooter) == 0x10);
 
@@ -195,7 +202,7 @@ private:
                     sizeof(CacheEntry::CacheEntryHeader) + sizeof(CacheEntry::CacheEntryFooter);
 
                 return entry_version == ENTRY_VERSION && type < CacheEntryType::MAX &&
-                       entry_size < CacheEntry::MAX_ENTRY_SIZE && entry_size >= headers_size;
+                       entry_size < CacheEntry::MAX_ENTRY_SIZE && entry_size > headers_size && !reserved;
             }
         };
         static_assert(sizeof(CacheEntryHeader) == 0x10);
@@ -295,10 +302,13 @@ private:
     private:
         bool ReadFromFileCached(void* dst, size_t absolute_pos, size_t size);
 
+        const u64 file_epoch = Claw::ShaderCache::control.Epoch();
         CacheOpMode curr_mode = CacheOpMode::NONE;
         std::string filepath;
         FileUtil::IOFile file{};
-        size_t file_size;
+        static constexpr size_t MaxEntries = 65536;
+        static constexpr size_t MaxFileBytes = 128 * 1024 * 1024;
+        size_t file_size{};
         size_t cached_file_data_start{};
         std::vector<u8> cached_file_data;
         std::atomic<size_t> next_entry_id = SIZE_MAX;
@@ -338,11 +348,16 @@ private:
 
     void AppendPLConfig(CacheFile& file, const PLConfigEntry& entry, u64 config_id);
 
+    const u64 cache_epoch = Claw::ShaderCache::control.Epoch();
     CacheFile vs_cache;
     CacheFile fs_cache;
     CacheFile gs_cache;
     CacheFile pl_cache;
 
+    std::unique_ptr<Claw::ShaderCache::Predictions> predictions;
+    std::string prediction_path;
+    Claw::ShaderCache::WarmBudget warm_budget;
+    std::atomic<unsigned> warm_cost_us{};
     PipelineCache& parent;
     u64 title_id;
 

@@ -15,14 +15,14 @@ handle_Ldr: {
     u32 addr = state_.regs[inst->ls.rn];
     s32 offset = inst->ls.offset;
     if (inst->ls.rm != 0xFF) {
-        offset = static_cast<s32>(ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
+        offset = static_cast<s32>(state_.ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
                                                 inst->ls.shift_imm));
         if (!(inst->ls.flags & 0x01)) {
             offset = -offset; // U==0 => subtract register offset
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -57,14 +57,14 @@ handle_LdrB: {
     u32 addr = state_.regs[inst->ls.rn];
     s32 offset = inst->ls.offset;
     if (inst->ls.rm != 0xFF) {
-        offset = static_cast<s32>(ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
+        offset = static_cast<s32>(state_.ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
                                                 inst->ls.shift_imm));
         if (!(inst->ls.flags & 0x01)) {
             offset = -offset; // U==0 => subtract register offset
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -94,7 +94,7 @@ handle_LdrH: {
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -124,7 +124,7 @@ handle_LdrSB: {
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -154,7 +154,7 @@ handle_LdrSH: {
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -178,14 +178,14 @@ handle_Str: {
     u32 addr = state_.regs[inst->ls.rn];
     s32 offset = inst->ls.offset;
     if (inst->ls.rm != 0xFF) {
-        offset = static_cast<s32>(ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
+        offset = static_cast<s32>(state_.ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
                                                 inst->ls.shift_imm));
         if (!(inst->ls.flags & 0x01)) {
             offset = -offset; // U==0 => subtract register offset
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -209,14 +209,14 @@ handle_StrB: {
     u32 addr = state_.regs[inst->ls.rn];
     s32 offset = inst->ls.offset;
     if (inst->ls.rm != 0xFF) {
-        offset = static_cast<s32>(ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
+        offset = static_cast<s32>(state_.ShiftNoCarry(state_.regs[inst->ls.rm], inst->ls.shift_type,
                                                 inst->ls.shift_imm));
         if (!(inst->ls.flags & 0x01)) {
             offset = -offset; // U==0 => subtract register offset
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -246,7 +246,7 @@ handle_StrH: {
         }
     }
 
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -268,41 +268,74 @@ handle_StrH: {
 // Specialized immediate-offset load/store (decode guarantees: offset mode,
 // immediate offset, rd != 15, rn != 15)
 
+handle_FusedLdrPair:
+handle_FusedStrPair: {
+    const bool load = inst->opcode == Opcode::FusedLdrPair;
+    const u32 address = state_.regs[inst->ls.rn] + inst->ls.offset;
+    const u32 offset = address & FASTINTERP_PAGE_MASK;
+    // Unsigned underflow on a descending pair also fails the page check.
+    const u32 next = inst->ls.flags ? offset + 4 : offset - 4;
+    u8* const page = local_page_ptrs[address >> FASTINTERP_PAGE_BITS];
+    // A store to any page that holds code must reach ObserveStore. It retires
+    // stale blocks, and stops scalar dispatch before a stale partner.
+    if (!page || (offset & 3) || next > FASTINTERP_PAGE_MASK ||
+        (!load && code_tracker_.Contains(page))) {
+        if (load)
+            goto handle_LdrImm;
+        goto handle_StrImm;
+    }
+
+    if (load) {
+        std::memcpy(&state_.regs[inst->rd], page + offset, sizeof(u32));
+        std::memcpy(&state_.regs[inst[1].rd], page + next, sizeof(u32));
+    } else {
+        std::memcpy(page + offset, &state_.regs[inst->rd], sizeof(u32));
+        std::memcpy(page + next, &state_.regs[inst[1].rd], sizeof(u32));
+    }
+#ifdef FASTINTERP_DIFFERENTIAL_TEST
+    ++fusion_stats_.memory_pairs_executed;
+#endif
+    executed += inst->ticks;
+    SET_PC(GET_PC() + inst->inst_size);
+    ++inst;
+    ADVANCE_AND_DISPATCH();
+}
+
 handle_LdrImm: {
     CHECK_COND();
-    MEM_READ32(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    state_.regs[inst->rd] = MemRead32(state_.regs[inst->ls.rn] + inst->ls.offset);
     ADVANCE_AND_DISPATCH();
 }
 
 handle_StrImm: {
     CHECK_COND();
-    MEM_WRITE32(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    MemWrite32(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
     ADVANCE_AND_DISPATCH();
 }
 
 handle_LdrBImm: {
     CHECK_COND();
-    MEM_READ8(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    state_.regs[inst->rd] = MemRead8(state_.regs[inst->ls.rn] + inst->ls.offset);
     ADVANCE_AND_DISPATCH();
 }
 
 handle_StrBImm: {
     CHECK_COND();
-    MEM_WRITE8(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    MemWrite8(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
     ADVANCE_AND_DISPATCH();
 }
 
 handle_LdrHImm: {
     CHECK_COND();
     u16 val;
-    MEM_READ16(state_.regs[inst->ls.rn] + inst->ls.offset, val);
+    val = MemRead16(state_.regs[inst->ls.rn] + inst->ls.offset);
     state_.regs[inst->rd] = val; // zero-extend (matches generic LdrH)
     ADVANCE_AND_DISPATCH();
 }
 
 handle_StrHImm: {
     CHECK_COND();
-    MEM_WRITE16(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    MemWrite16(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
     ADVANCE_AND_DISPATCH();
 }
 
@@ -312,7 +345,7 @@ handle_StrHImm: {
 handle_LdrLit: {
     CHECK_COND();
     u32 value;
-    MEM_READ32(static_cast<u32>(inst->ls.offset), value);
+    value = MemRead32(static_cast<u32>(inst->ls.offset));
     state_.regs[inst->rd] = value;
     executed += inst->ticks;
     if (inst->rd == 15) {
@@ -340,7 +373,7 @@ handle_Ldrd: {
             offset = -offset; // U==0 => subtract register offset
         }
     }
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -378,7 +411,7 @@ handle_Strd: {
             offset = -offset; // U==0 => subtract register offset
         }
     }
-    u32 effective_addr;
+    u32 effective_addr = addr;
     switch (inst->ls.mode) {
     case AddrMode::Offset:
         effective_addr = addr + offset;
@@ -409,14 +442,14 @@ handle_Ldm: {
 
     // count/base_off/wb_delta precomputed at decode (fold increment/before)
     u32 current = addr + inst->lsm.base_off;
-    u32 end_addr = current + inst->lsm.count * 4 - 4;
+    u32 end_addr = current + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     // This avoids per-access null checks in the loop (critical for LDM performance)
     const u8* base_page = local_page_ptrs[current >> FASTINTERP_PAGE_BITS];
     bool same_page = (current >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         // Fast path: direct pointer access without per-iteration checks
         for (int i = 0; i < 16; i++) {
             if (reg_list & (1 << i)) {
@@ -463,13 +496,13 @@ handle_Stm: {
 
     // count/base_off/wb_delta precomputed at decode (fold increment/before)
     u32 current = addr + inst->lsm.base_off;
-    u32 end_addr = current + inst->lsm.count * 4 - 4;
+    u32 end_addr = current + inst->lsm.count * 4 - 1;
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[current >> FASTINTERP_PAGE_BITS];
     bool same_page = (current >> FASTINTERP_PAGE_BITS) == (end_addr >> FASTINTERP_PAGE_BITS);
 
-    if (__builtin_expect(base_page != nullptr && same_page, 1)) {
+    if (base_page && same_page) [[likely]] {
         // Fast path: direct pointer access without per-iteration checks
         for (int i = 0; i < 16; i++) {
             if (reg_list & (1 << i)) {
@@ -478,6 +511,7 @@ handle_Stm: {
                 current += 4;
             }
         }
+        ObserveStore(base_page);
     } else {
         // Slow path: per-access checks (page boundary crossing or unmapped)
         for (int i = 0; i < 16; i++) {

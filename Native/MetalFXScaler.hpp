@@ -9,6 +9,8 @@ namespace Claw {
 class MetalFXFrame {
 public:
     virtual ~MetalFXFrame() = default;
+    // The render thread can skip redundant snapshots before draining the worker.
+    virtual bool NeedsEncode() const = 0;
     // Called after the scheduler submitted both screen draws; never waits on the CPU.
     virtual bool Encode(u64 render_tick) = 0;
     virtual vk::Image OutputImage() const = 0;

@@ -12,7 +12,7 @@
 handle_Clz: {
     CHECK_COND();
     u32 val = state_.regs[inst->dp.rm];
-    state_.regs[inst->rd] = val ? __builtin_clz(val) : 32;
+    state_.regs[inst->rd] = std::countl_zero(val);
     ADVANCE_AND_DISPATCH();
 }
 
@@ -20,7 +20,7 @@ handle_Swi: {
     CHECK_COND();
     // Software interrupt - dispatch to kernel SVC handler
     SET_PC(GET_PC() + inst->inst_size);
-    SYNC_PC();
+    SyncState();
     {
         u32 svc_num = inst->imm32 & 0xFF;
         // Flush accumulated ticks to timer before kernel call so the
@@ -30,12 +30,14 @@ handle_Swi: {
         executed = 0;
 
         svc_context_->CallSVC(svc_num);
+        code_tracker_.Advance(); // The kernel can write or remap any code.
     }
     // Kernel may have switched thread context via LoadContext,
-    // which changes state_.regs[15]. Reload local_pc and exit the
+    // which changes context_. Reload the registers and exit the
     // block (context may have changed). Don't halt - PrepareReschedule
     // will set halted_ if the kernel needs a reschedule.
-    local_pc = state_.regs[15];
+    state_ = context_;
+    local_pc = context_.PC();
     goto done;
 }
 
@@ -105,7 +107,7 @@ handle_Uxth: {
 handle_Rev: {
     CHECK_COND();
     u32 val = state_.regs[inst->dp.rm];
-    state_.regs[inst->rd] = __builtin_bswap32(val);
+    state_.regs[inst->rd] = std::byteswap(val);
     ADVANCE_AND_DISPATCH();
 }
 
@@ -854,9 +856,11 @@ handle_Usada8: {
     CHECK_COND();                                                                                   \
     const u32 addr = state_.regs[inst->dp.rn];                                                      \
     memtype value;                                                                                  \
-    if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                                 \
+    if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];                                   \
+        page && (addr & (sizeof(memtype) - 1)) == 0) {                                              \
         std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], sizeof(memtype));                   \
     } else {                                                                                        \
+        SlowAccess();                                                                               \
         value = memory_.memread(addr);                                                              \
     }                                                                                               \
     exclusive_.addr = addr;                                                                         \
@@ -870,11 +874,14 @@ handle_Usada8: {
     bool ok = false;                                                                                \
     if (exclusive_.valid && exclusive_.addr == addr && exclusive_.size == bits / 8) {               \
         const memtype expected = static_cast<memtype>(exclusive_.value);                            \
-        if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                             \
+        if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];                               \
+            page && (addr & (sizeof(memtype) - 1)) == 0) {                                          \
             ok = Common::AtomicCompareAndSwap(                                                      \
                 reinterpret_cast<volatile memtype*>(&page[addr & FASTINTERP_PAGE_MASK]), (srcval),  \
                 expected);                                                                          \
+            if (ok) ObserveStore(page);                                                             \
         } else {                                                                                    \
+            SlowAccess();                                                                           \
             ok = memory_.memwrite(addr, (srcval), expected);                                        \
         }                                                                                           \
     }                                                                                               \
@@ -949,8 +956,8 @@ handle_Mrc: {
     u32 value = 0;
 
     if (crn == 13 && opc1 == 0 && crm == 0) {
-        if (opc2 == 2) value = state_.cp15_thread_uprw;
-        else if (opc2 == 3) value = state_.cp15_thread_uro;
+        if (opc2 == 2) value = context_.cp15_thread_uprw;
+        else if (opc2 == 3) value = context_.cp15_thread_uro;
     }
 
     if (inst->rd == 15) {
@@ -974,8 +981,8 @@ handle_Mcr: {
     u32 value = state_.regs[inst->rd];
 
     if (crn == 13 && opc1 == 0 && crm == 0) {
-        if (opc2 == 2) state_.cp15_thread_uprw = value;
-        else if (opc2 == 3) state_.cp15_thread_uro = value;
+        if (opc2 == 2) context_.cp15_thread_uprw = value;
+        else if (opc2 == 3) context_.cp15_thread_uro = value;
     }
     ADVANCE_AND_DISPATCH();
 }

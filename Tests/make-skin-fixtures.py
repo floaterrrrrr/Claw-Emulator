@@ -29,6 +29,77 @@ def write(name,value,extra=None,compression=zipfile.ZIP_DEFLATED):
 for system in ['3ds','ds','gba','gb','gbc','nes']:write(system,manifest(system))
 v=manifest('gb');v['gameTypeIdentifier']='public.aoshuang.game.gb';write('manic',v)
 (out/'manic.manicskin').write_bytes((out/'manic.deltaskin').read_bytes())
+
+# Original Manic-compatible packages exercise both common archive layouts.
+# All variants reference the same two images so the installed cache must
+# contain only two normalized files, even with multiple visually mapped keys.
+def manic_skin(system, identifier):
+    value = manifest(system)
+    value['gameTypeIdentifier'] = identifier
+    value['vendorSettings'] = {'controls': [{'futureProperty': True}], 'version': 99}
+    layouts = value['representations']['iphone']
+    for variant in layouts['standard'].values():
+        variant['manicOptions'] = {'controls': None, 'layout': 'new'}
+        variant['assets']['vendorMetadata'] = {'scale': 2}
+        variant['items'][0]['inputs']['editor'] = {'snapToGrid': True}
+        for item in variant['items']:
+            if item['inputs'] == ['a']:
+                item['inputs'] = 'A'
+                item['asset'] = {'normal': 'Art/Key.PNG'}
+                item['manicEffect'] = {'unknown': [1, 2, 3]}
+            elif item['inputs'] == ['b']:
+                item['asset'] = 'Art/Key.PNG'
+            elif item['inputs'] in (['l'], ['r']):
+                item['inputs'] = [item['inputs'][0].upper() + '1']
+        variant['items'].append(dict(inputs=['unsupportedShortcut'], frame=rect(2, 2, 20, 20)))
+    layouts['edgeToEdge'] = copy.deepcopy(layouts['standard'])
+    return value
+
+def write_manic(filename, value, folder='', background=png):
+    with zipfile.ZipFile(out / filename, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        if folder:
+            archive.writestr(folder, b'')
+        archive.writestr(folder + ('Info.JSON' if folder else 'info.json'), json.dumps(value))
+        name = value['representations']['iphone']['standard']['landscape']['assets']['resizable']
+        archive.writestr(folder + name, background)
+        archive.writestr(folder + 'Art/Key.PNG', png)
+
+for platform, alias in [('3ds', 'N3DS'), ('ds', 'NDS'), ('gba', 'GameBoyAdvance'),
+                        ('gb', 'GameBoy'), ('gbc', 'GameBoyColor'), ('nes', 'Famicom')]:
+    tag = 'nds' if platform == 'ds' else platform
+    write_manic(tag + '.MaNiCsKiN', manic_skin(platform, 'public.aoshuang.game.' + platform.upper()))
+    write_manic(tag + '-wrapped.manicskin', manic_skin(platform, 'com.ManicEmu.game.' + alias + '.skin'), 'Wrapped/')
+
+# Build a tiny one-page vector background without adding a PDF dependency to CI.
+def vector_background():
+    commands = b'0.5 g 5 5 20 20 re f\n'
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 80] /Resources << >> /Contents 4 0 R >>',
+        b'<< /Length %d >>\nstream\n' % len(commands) + commands + b'endstream',
+    ]
+    pdf = b'%PDF-1.4\n'
+    table = b'xref\n0 5\n0000000000 65535 f \n'
+    for index, obj in enumerate(objects, start=1):
+        table += b'%010d 00000 n \n' % len(pdf)
+        pdf += b'%d 0 obj\n' % index + obj + b'\nendobj\n'
+    return pdf + table + b'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % len(pdf)
+
+vector = manic_skin('3ds', 'com.manic.game.nintendo3dsxl')
+for trait in vector['representations']['iphone'].values():
+    for variant in trait.values():
+        variant['assets']['resizable'] = 'Art/Pad.pdf'
+write_manic('3ds-pdf.manicskin', vector, 'Floating/', vector_background())
+write_manic('unsupported.manicskin', manic_skin('nes', 'public.aoshuang.game.snes'))
+missing = manic_skin('gb', 'public.aoshuang.game.gb')
+missing['representations']['iphone']['standard']['portrait']['assets']['resizable'] = 'absent.png'
+write_manic('missing-art.manicskin', missing, 'Wrapped/')
+with zipfile.ZipFile(out / 'ambiguous.manicskin', 'w') as archive:
+    for path in ['info.json', 'Wrapped/INFO.JSON']:
+        archive.writestr(path, json.dumps(manifest('gb')))
+    archive.writestr('controller.png', png)
+    archive.writestr('Wrapped/controller.png', png)
 write('stored',manifest('gb'),compression=zipfile.ZIP_STORED)
 write('traversal',manifest('gb'),{'../escape.txt':b'no'})
 v=manifest('gb');v['gameTypeIdentifier']='unsupported.psp';write('wrong-system',v)
@@ -67,6 +138,8 @@ write('duplicate-controls',v)
 # Both canvas kinds, used to verify edge-to-edge fill and standard fit.
 v=manifest('gb');v['name']='Original edge-to-edge test skin'
 v['representations']['iphone']['edgeToEdge']=copy.deepcopy(v['representations']['iphone']['standard'])
+for orientation,w,h in [('portrait',390,844),('landscape',844,390)]:
+ v['representations']['iphone']['edgeToEdge'][orientation]['mappingSize']=dict(width=w,height=h)
 write('edge-to-edge',v)
 
 # Valid, highly compressible 33.5M-pixel source. Build rows incrementally so the

@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 task_presentation_dir="$(mktemp -d)"
 trap 'rm -rf "$task_presentation_dir"' EXIT
+"${CXX:-c++}" -std=c++23 -O2 -Wall -Wextra -Werror -INative \
+    Tests/retro_pacing_tests.cpp -o "$task_presentation_dir/pacing"
+"$task_presentation_dir/pacing"
+"${PYTHON:-python3}" Tests/check_retro_pacing.py
 task_presentation_library=(-shared -fPIC)
 if [[ "$(uname -s)" == Darwin ]]; then task_presentation_library=(-dynamiclib); fi
 "${CXX:-c++}" -std=c++23 -O2 -Wall -Wextra -Werror -INative \

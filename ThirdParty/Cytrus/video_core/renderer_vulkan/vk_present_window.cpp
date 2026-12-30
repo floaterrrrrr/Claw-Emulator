@@ -13,6 +13,7 @@
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 
 #include <vk_mem_alloc.h>
+#include "MobilePresentation.hpp"
 #include "MobileThermal.hpp"
 #include "RestorePresentation.hpp"
 #if defined(__APPLE__)
@@ -20,6 +21,7 @@
 #endif
 #if CLAW_ENABLE_METALFX
 #include "SpatialUpscaleConfig.hpp"
+#include "DisplayTelemetry.hpp"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include <vulkan/vulkan_metal.h>
 #endif
@@ -130,7 +132,6 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
         auto* timeline = dynamic_cast<MasterSemaphoreTimeline*>(scheduler.GetMasterSemaphore());
         upscale_context = Claw::MakeMetalFXContext(instance, timeline ? timeline->Handle()
                                                                     : vk::Semaphore{});
-        if (!upscale_context && !Claw::MobileThermallyLimited()) Settings::values.resolution_factor.SetValue(4);
     }
 #endif
 
@@ -239,10 +240,9 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height, [[maybe_u
     auto image_usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
 #if CLAW_ENABLE_METALFX
     if (use_upscaler) {
-        // MetalFX operates on logical render pixels, not the display surface's
-        // Retina extent. MoltenVK can report a different surface extent after
-        // layout/rotation; CopyToSwapchain scales the completed 4x image to it.
-        const vk::Extent2D output{width * 2, height * 2};
+        // Snapshot at the internal scale. Only the presentation queue
+        // knows the current physical screen extent after a route change.
+        const vk::Extent2D output{width, height};
         const auto required = upscale_context->InputUsage(format, width, height, output.width, output.height);
         if (required) image_usage = required;
         else use_upscaler = false;
@@ -335,10 +335,10 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height, [[maybe_u
     frame->height = height;
 #if CLAW_ENABLE_METALFX
     if (use_upscaler) {
-        const vk::Extent2D output{width * 2, height * 2};
+        const vk::Extent2D output{width, height};
         frame->metalfx = upscale_context->MakeFrame(frame->image, width, height,
                                                     output.width, output.height);
-        if (frame->metalfx) {
+        if (frame->metalfx && frame->metalfx->OutputImage()) {
             const vk::Image output_image = frame->metalfx->OutputImage();
             scheduler.Record([output_image](vk::CommandBuffer cmdbuf) {
                 const vk::ImageMemoryBarrier initialize{
@@ -360,16 +360,15 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height, [[maybe_u
 
 #if CLAW_ENABLE_METALFX
 Layout::FramebufferLayout PresentWindow::RenderLayout(const Layout::FramebufferLayout& output) const {
-    const int input_scale = Claw::SpatialUpscaleInputScale();
-    if (bottom_only || !upscale_context || !input_scale) return output;
-    return Layout::SingleFrameLayout(output.width * input_scale / 4,
-                                    output.height * input_scale / 4,
-                                    output.bottom_screen_enabled, false);
+    // The two Vulkan surfaces use the selected internal scale. Metal
+    // scales only the exported top image to the destination drawable.
+    return output;
 }
 
 void PresentWindow::PrepareUpscale(Frame* frame) {
     frame->upscaled = false;
     if (!frame->metalfx || !Claw::SpatialUpscaleInputScale() || Claw::restore_presentation.BypassScaler()) return;
+    if (!frame->metalfx->NeedsEncode()) return;
     scheduler.WaitWorker();
     frame->upscaled = frame->metalfx->Encode(frame->render_tick);
 }
@@ -380,10 +379,23 @@ Frame* PresentWindow::GetRenderFrame() {
 
     // Wait for free presentation frames
     std::unique_lock lock{free_mutex};
-    free_cv.wait(lock, [this] { return !free_queue.empty(); });
+    bool nonblocking = false;
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    nonblocking = Settings::values.frame_limit.GetValue() > 100.0 &&
+                  !Claw::restore_presentation.AwaitingFrames();
+    // Never remove or reset a busy frame. Retry the newest LCD contents
+    // on the next eligible tick, including an otherwise unchanged bottom.
+    if (nonblocking && (free_queue.empty() ||
+        instance.GetDevice().getFenceStatus(free_queue.front()->present_done) != vk::Result::eSuccess)) {
+        retry_presentation.store(true, std::memory_order_relaxed);
+        return nullptr;
+    }
+#endif
+    if (!nonblocking) free_cv.wait(lock, [this] { return !free_queue.empty(); });
 
     // Take the frame from the queue
     Frame* frame = free_queue.front();
+    frame->nonblocking_present = nonblocking;
     free_queue.pop();
 
     vk::Device device = instance.GetDevice();
@@ -395,7 +407,7 @@ Frame* PresentWindow::GetRenderFrame() {
     };
 
     // Wait for the presentation to be finished so all frame resources are free
-    while (wait() != vk::Result::eSuccess) {
+    while (!nonblocking && wait() != vk::Result::eSuccess) {
         // Retry if the waiting times out
         if (result == vk::Result::eTimeout) {
             continue;
@@ -534,8 +546,43 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
     }
 #endif
 
-    while (!swapchain.AcquireNextImage()) {
-        recreate_swapchain();
+    const bool external = Claw::mobile_external_presentation.load(std::memory_order_relaxed);
+    if (external || frame->nonblocking_present) {
+        if (swapchain.NeedsRecreation()) recreate_swapchain();
+        if (!swapchain.AcquireNextImage(frame->nonblocking_present ? 0 : 25'000'000)) {
+            // Fast-forward never waits for a drawable. Retire the frame
+            // exactly as on external timeout: consume all producer signals
+            // and signal the reuse fence without claiming presentation.
+            const std::array<vk::PipelineStageFlags, 2> stages{
+                vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands};
+            std::array<vk::Semaphore, 2> waits{frame->render_ready, {}};
+            vk::SubmitInfo retire{
+                .waitSemaphoreCount = 1,
+                .pWaitSemaphores = waits.data(),
+                .pWaitDstStageMask = stages.data(),
+            };
+#if CLAW_ENABLE_METALFX
+            std::array<u64, 2> values{};
+            vk::TimelineSemaphoreSubmitInfo timeline{};
+            if (frame->upscaled) {
+                waits[1] = frame->metalfx->CompletionSemaphore();
+                values[1] = frame->metalfx->CompletionValue();
+                timeline.waitSemaphoreValueCount = 2;
+                timeline.pWaitSemaphoreValues = values.data();
+                retire.pNext = &timeline;
+                retire.waitSemaphoreCount = 2;
+            }
+#endif
+            frame->presentation_generation = 0;
+            retry_presentation.store(true, std::memory_order_relaxed);
+            std::scoped_lock submit_lock{scheduler.submit_mutex};
+            graphics_queue.submit(retire, frame->present_done);
+            return;
+        }
+    } else {
+        while (!swapchain.AcquireNextImage()) {
+            recreate_swapchain();
+        }
     }
 
     const vk::Image swapchain_image = swapchain.Image();
@@ -552,7 +599,7 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
     u32 source_width = frame->width, source_height = frame->height;
     vk::AccessFlags source_access = vk::AccessFlagBits::eColorAttachmentWrite;
 #if CLAW_ENABLE_METALFX
-    if (frame->upscaled) {
+    if (frame->upscaled && frame->metalfx->OutputImage()) {
         source_image = frame->metalfx->OutputImage();
         source_layout = vk::ImageLayout::eGeneral;
         const auto upscaled_extent = frame->metalfx->OutputExtent();
@@ -692,6 +739,14 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
     }
 
     swapchain.Present();
+#if CLAW_ENABLE_METALFX
+    // MoltenVK owns these drawables. Count accepted top presents only.
+    if (!bottom_only && !swapchain.NeedsRecreation())
+        Claw::displayTelemetry.direct.Record(Claw::DisplayNow());
+#endif
+    const bool retry = (external || frame->nonblocking_present) && swapchain.NeedsRecreation();
+    if (retry) frame->presentation_generation = 0;
+    retry_presentation.store(retry, std::memory_order_relaxed);
 }
 
 vk::RenderPass PresentWindow::CreateRenderpass() {

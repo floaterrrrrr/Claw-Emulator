@@ -37,6 +37,7 @@ struct Frame {
     vk::Fence present_done;
     vk::CommandBuffer cmdbuf;
     bool thermal_limited{};
+    bool nonblocking_present{};
     u64 presentation_generation{};
 #if CLAW_ENABLE_METALFX
     std::unique_ptr<Claw::MetalFXFrame> metalfx;
@@ -54,7 +55,7 @@ public:
     /// Waits for all queued frames to finish presenting.
     void WaitPresent();
 
-    /// Returns the last used render frame.
+    /// Returns a reusable frame, or nullptr when fast-forward would have to wait.
     Frame* GetRenderFrame();
 
     /// Recreates the render frame to match provided parameters.
@@ -70,6 +71,7 @@ public:
 
     /// This is called to notify the rendering backend of a surface change
     void NotifySurfaceChanged();
+    bool NeedsPresentationRetry() const { return retry_presentation.load(std::memory_order_relaxed); }
 
     [[nodiscard]] vk::RenderPass Renderpass() const noexcept {
         return present_renderpass;
@@ -116,6 +118,7 @@ private:
     bool vsync_enabled{};
     bool blit_supported;
     bool use_present_thread{true};
+    std::atomic_bool retry_presentation{false};
     void* last_render_surface{};
 #if CLAW_ENABLE_METALFX
     std::unique_ptr<Claw::MetalFXContext> upscale_context;

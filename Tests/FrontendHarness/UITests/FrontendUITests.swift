@@ -187,6 +187,25 @@ final class FrontendUITests: XCTestCase {
             state("last=\(code)")
         }
     }
+    func testPauseMenuFitsWithoutScrolling() throws {
+        let ids = ["resumeGame", "saveState", "loadState", "manageStates", "saveOptions",
+                   "gameControlsSettings", "gameGraphicsSettings", "stopGame"]
+        for system in ["3ds", "gba"] {
+            for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                app.terminate(); XCUIDevice.shared.orientation = orientation
+                app.launchArguments = ["--test-skin", "--fixture-system=" + system]
+                app.launch(); app.buttons["playFixture"].tap(); state("paused=0")
+                app.buttons["gameMenu"].tap()
+                XCTAssertTrue(app.buttons["resumeGame"].waitForExistence(timeout: 8))
+                for id in ids + [system == "3ds" ? "gameCheats" : "gameAchievements"] {
+                    XCTAssertTrue(app.buttons[id].isHittable, "\(id) is off screen on \(system)")
+                }
+                XCTAssertFalse(app.scrollViews["pauseMenuScroll"].exists)
+                picture("Pause menu \(system) \(orientation.isLandscape ? "landscape" : "portrait")")
+            }
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
     func testSpeedPickerAndMenuPause() throws {
         app.buttons["gameMenu"].tap()
         app.buttons["4×"].tap()
@@ -298,6 +317,38 @@ final class FrontendUITests: XCTestCase {
         app.buttons["skinQuickSave"].tap()
         XCTAssertTrue(prompt("Save to slot 1?").waitForExistence(timeout: 8))
         app.buttons["promptCancel"].tap(); state("saved=0")
+    }
+
+    func testMinimalFloatingGameplay() throws {
+        app.terminate()
+        app.launchArguments = ["--test-skin", "--test-minimal-floating"]
+        app.launch()
+        app.buttons["playFixture"].tap()
+        state("paused=0")
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
+                guard let self, self.item("circlePad").exists, !self.item("skinQuickSave").exists else { return false }
+                let main = self.item("topScreen").frame, touch = self.item("bottomScreen").frame
+                guard !main.isEmpty, !touch.isEmpty else { return false }
+                return orientation == .portrait ? main.maxY < touch.minY : main.maxX < touch.minX
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+            let main = item("topScreen").frame, touch = item("bottomScreen").frame
+            for key in ["circlePad", "directionPad", "padA", "padB", "padX", "padY", "padL",
+                        "padR", "padStart", "padSelect", "gameMenu"] {
+                let control = item(key)
+                XCTAssertTrue(control.isHittable, key)
+                XCTAssertFalse(main.intersects(control.frame) || touch.intersects(control.frame), key)
+            }
+            app.buttons["padA"].tap()
+            state("last=700")
+            item("bottomScreen").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            state(orientation == .portrait ? "touches=1" : "touches=2")
+            picture("Minimal Floating \(orientation.rawValue)")
+        }
+        app.buttons["gameMenu"].tap()
+        state("paused=1")
     }
 
     func testApprovedLibraryNavigationAndSettings() throws {
@@ -436,6 +487,9 @@ final class FrontendUITests: XCTestCase {
         app.tabBars.buttons["Settings"].tap()
         app.buttons["settingsSkins"].tap()
         XCTAssertTrue(app.buttons["previewSkin-obsidian"].waitForExistence(timeout: 8))
+        app.buttons["previewSkin-minimal-floating"].tap()
+        XCTAssertTrue(item("skinPreviewBitmap-minimal-floating").waitForExistence(timeout: 8))
+        app.buttons["Close preview"].tap()
         app.buttons["Landscape"].tap()
         app.buttons["previewSkin-obsidian"].tap()
         XCTAssertTrue(app.buttons["Close preview"].waitForExistence(timeout: 8))

@@ -28,7 +28,7 @@
 		E285155C53D4FE0323A91203 /* LzmaDec.c in Sources */ = {isa = PBXBuildFile; fileRef = 68A9EF892B1A0B71E772BE06 /* LzmaDec.c */; settings = {COMPILER_FLAGS = "-DZ7_PPMD_SUPPORT -DZ7_EXTRACT_ONLY"; }; };
 		C6B1AE82948C38DDB07AB7BB /* Ppmd7.c in Sources */ = {isa = PBXBuildFile; fileRef = 8491D07377470583A686B577 /* Ppmd7.c */; settings = {COMPILER_FLAGS = "-DZ7_PPMD_SUPPORT -DZ7_EXTRACT_ONLY"; }; };
 		B7D39D5B7397C8786BB30129 /* Ppmd7Dec.c in Sources */ = {isa = PBXBuildFile; fileRef = AEA9078BAC040FAC15A75DE6 /* Ppmd7Dec.c */; settings = {COMPILER_FLAGS = "-DZ7_PPMD_SUPPORT -DZ7_EXTRACT_ONLY"; }; };
-		009D44A6D8C4A44EEDA2A4BE /* fastinterp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9E3C3E671EE9267688D674B7 /* fastinterp.cpp */; };
+		009D44A6D8C4A44EEDA2A4BE /* fastinterp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9E3C3E671EE9267688D674B7 /* fastinterp.cpp */; settings = {COMPILER_FLAGS = "-O3"; }; };
 		0153F125EA96FE27822B1659 /* applet_manager.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C3D003A147E474217483682B /* applet_manager.cpp */; };
 		0257F684C995F8AF2669CC75 /* cam_s.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D4D8E473BD3AB55419499BCD /* cam_s.cpp */; };
 		034C8DF2D955CF3505889C11 /* news.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 336CA0763757FC46B7A449E5 /* news.cpp */; };
@@ -152,6 +152,8 @@
 		443521C668639D3467704E98 /* gateway_cheat.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1C63767B7E9714047C144DDE /* gateway_cheat.cpp */; };
 		44C728F2ED5078001AE1A792 /* sw_framebuffer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B94694FD33BA86E2BAF30D87 /* sw_framebuffer.cpp */; };
 		45453C2D82321B51B3E83956 /* GameScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB4CA304B4C1E3F56F4514F /* GameScreen.swift */; };
+		9D769209093FAD950AABC764 /* ControllerConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA012B3684E21DE5F7A4CA5E /* ControllerConsole.swift */; };
+		847E57D02501CCA10F6AE089 /* ExternalDisplaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AF4B29007916A0AB5A1212 /* ExternalDisplaySceneDelegate.swift */; };
 		459F02E7A2AAFB20B41B0F1C /* vfp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 37CC4BCAE20BFC691A183B2B /* vfp.cpp */; };
 		461C14BE4864AF98ED624055 /* unique_data.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7D991EA7F119BB6F32A86E50 /* unique_data.cpp */; };
 		464C61AFC350A56DF99BE0B9 /* room.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 89ACD27ED82D564384BA3EFF /* room.cpp */; };
@@ -185,6 +187,8 @@
 		5226C769D81BCDAE42A084C1 /* configuration.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6409C5CCBB9FD3334EA49EA8 /* configuration.cpp */; };
 		52825520D6523B3FFB09BC03 /* am.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D0D4E8C923DE9E671464A255 /* am.cpp */; };
 		52C259CBE961A3BB7170AE7B /* MetalFXScaler.mm in Sources */ = {isa = PBXBuildFile; fileRef = B0BECE1AD51C31F494AB2195 /* MetalFXScaler.mm */; };
+		DB4200BB0000000000000003 /* MetalPresentation.mm in Sources */ = {isa = PBXBuildFile; fileRef = DB4200AA0000000000000003 /* MetalPresentation.mm */; };
+		F13000040000000000000001 /* ClawRAClient.mm in Sources */ = {isa = PBXBuildFile; fileRef = F13000030000000000000001 /* ClawRAClient.mm */; };
 		531CC3651F011DD4DBECE149 /* ldr_ro.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E27AEEE6A6C0F3EF6FE4BFD1 /* ldr_ro.cpp */; };
 		532FFEC7FF761B6EB200E1D9 /* packet.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 52CDA78CA4CB12D3654459B9 /* packet.cpp */; };
 		5495E6E1BDA66B69F0091C79 /* ffmpeg_backend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05635AD6BB1BA494B19FDDFA /* ffmpeg_backend.cpp */; };
@@ -461,7 +465,7 @@
 		FC80C7F8631A61692499E5D0 /* title_metadata.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 08FDB473F38B26986DF6E1E3 /* title_metadata.cpp */; };
 		FC9B6863C54F55E28400525F /* artic.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 23F03475CE80308508D38DE9 /* artic.cpp */; };
 		FDD4EBC0C982723187D2D9A2 /* libzstd in Frameworks */ = {isa = PBXBuildFile; productRef = A4E0EA943C40CB51A7716DAC /* libzstd */; };
-		FEEA32C53E38542479683A42 /* fastinterp_decode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 56D6C8135D30F6B2A4C9DEF1 /* fastinterp_decode.cpp */; };
+		FEEA32C53E38542479683A42 /* fastinterp_decode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 56D6C8135D30F6B2A4C9DEF1 /* fastinterp_decode.cpp */; settings = {COMPILER_FLAGS = "-O3"; }; };
 		FFC2B265A93062CD1E6C8680 /* memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8C465DBFB48F1286FAA9E05 /* memory.cpp */; };
 		FFE9431674D156BAF3DB6D5D /* GuestUrl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8FC8ED09FAB2BF2CE37B8880 /* GuestUrl.cpp */; };
 		FFEA076F7E282390EC5914EE /* libavcodec.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 95E0F7F7BEF015B857255759 /* libavcodec.xcframework */; };
@@ -479,6 +483,8 @@
 		662C16481B1017ED528CBD0B /* LibrarySavesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893355C2C94F37497FBCBC77 /* LibrarySavesView.swift */; };
 		58E3BF92560EEFAC9058673D /* GameModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54426C84A6B39C037F897CC5 /* GameModel.swift */; };
 		E61CE51099D585AC3F501015 /* GameEngine.swift */ = {isa = PBXBuildFile; fileRef = 28241423FC41A88A2D49DC60 /* GameEngine.swift */; };
+		C1A70F0A9E2D4B6C8F10A001 /* PerformanceLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A70F0A9E2D4B6C8F10A002 /* PerformanceLog.swift */; };
+		111B7ADCE93C453B8AC9C7F1 /* ParallelGameLoader.swift */ = {isa = PBXBuildFile; fileRef = 59230DFC7F3647FD96068D1F /* ParallelGameLoader.swift */; };
 		9AE25D0922E2833E2AE3F9A5 /* RetroRuntime.cpp */ = {isa = PBXBuildFile; fileRef = 9CFC43E1811FE369D223DCCC /* RetroRuntime.cpp */; settings = {COMPILER_FLAGS = "-Wall -Wextra -Werror"; }; };
 		7B2F3749BC9F7E22A28BCA7F /* RetroCore.mm */ = {isa = PBXBuildFile; fileRef = 065D1BE0A0435DA74EF46E55 /* RetroCore.mm */; settings = {COMPILER_FLAGS = "-Wall -Wextra -Werror"; }; };
 		CE4861622465E9E6624BAD13 /* RetroCoreLicenses.txt */ = {isa = PBXBuildFile; fileRef = 90F41995ED6B1E61DE26CF77 /* RetroCoreLicenses.txt */; };
@@ -503,6 +509,28 @@
 		8B16E41E97334D42AE39D177 /* ConsoleSystemIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00B8E683CCD4C52914BA378 /* ConsoleSystemIcon.swift */; };
 		3C8F055C88E94F889896615B /* HandheldControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A0891F69F274F17A451E06B /* HandheldControls.swift */; };
 		700BCA56F7E44DC590EF41EA /* HandheldControlsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C0D70BCF39A4A9AA1C41E07 /* HandheldControlsEditor.swift */; };
+		D7571F020000000000000001 /* WiFiDropTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000001 /* WiFiDropTransfer.swift */; };
+		D7571F020000000000000002 /* WiFiDropWebUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000002 /* WiFiDropWebUI.swift */; };
+		D7571F020000000000000003 /* WiFiDropServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000003 /* WiFiDropServer.swift */; };
+		D7571F020000000000000004 /* WiFiDropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000004 /* WiFiDropView.swift */; };
+		DB4200BB0000000000000002 /* ThreeDSDisplay.metal in Sources */ = {isa = PBXBuildFile; fileRef = DB4200AA0000000000000002 /* ThreeDSDisplay.metal */; };
+		DB4200BB0000000000000001 /* ThreeDSDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB4200AA0000000000000001 /* ThreeDSDisplay.swift */; };
+		D7571F020000000000000006 /* WiFiDropHTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000006 /* WiFiDropHTTPTransport.swift */; };
+		D7571F020000000000000007 /* AppReviewPromptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000007 /* AppReviewPromptManager.swift */; };
+		F13000020000000000000001 /* LandscapeScreenLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000001 /* LandscapeScreenLayout.swift */; };
+		F13000020000000000000002 /* LandscapeLayoutSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000002 /* LandscapeLayoutSettings.swift */; };
+		F13000020000000000000003 /* CheatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000003 /* CheatStore.swift */; };
+		F13000020000000000000004 /* CheatsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000004 /* CheatsOverlayView.swift */; };
+		F13000020000000000000005 /* RetroAchievementsTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000005 /* RetroAchievementsTypes.swift */; };
+		F13000020000000000000006 /* RetroAchievementsKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000006 /* RetroAchievementsKeychain.swift */; };
+		F13000020000000000000007 /* RetroAchievementsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000007 /* RetroAchievementsManager.swift */; };
+		F13000020000000000000008 /* RetroAchievementsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000008 /* RetroAchievementsSettingsView.swift */; };
+		F13000020000000000000009 /* AchievementToastView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13000010000000000000009 /* AchievementToastView.swift */; };
+		F1300002000000000000000A /* GameAchievementsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1300001000000000000000A /* GameAchievementsOverlayView.swift */; };
+		F1300002000000000000000B /* AchievementBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1300001000000000000000B /* AchievementBadge.swift */; };
+		F130000C0000000000000001 /* rcheevos in Frameworks */ = {isa = PBXBuildFile; productRef = F130000B0000000000000001 /* rcheevos */; };
+		D7571F020000000000000005 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000005 /* Network.framework */; };
+		D7571F020000000000000008 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7571F010000000000000008 /* StoreKit.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -708,6 +736,8 @@
 		4E42802F865B744941A74555 /* nim.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = nim.cpp; sourceTree = "<group>"; };
 		4E78D001D8D602096430640A /* archive_nand.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = archive_nand.cpp; sourceTree = "<group>"; };
 		4EB4CA304B4C1E3F56F4514F /* GameScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameScreen.swift; sourceTree = "<group>"; };
+		DA012B3684E21DE5F7A4CA5E /* ControllerConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerConsole.swift; sourceTree = "<group>"; };
+		B2AF4B29007916A0AB5A1212 /* ExternalDisplaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalDisplaySceneDelegate.swift; sourceTree = "<group>"; };
 		4EDC4996A176E00F8EC09F18 /* ns_c.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ns_c.cpp; sourceTree = "<group>"; };
 		4F369A9F4899C9C484D72CF0 /* vk_scheduler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vk_scheduler.cpp; sourceTree = "<group>"; };
 		51AA86B6823230E98351C878 /* armsupp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = armsupp.cpp; sourceTree = "<group>"; };
@@ -870,6 +900,8 @@
 		AFAF1BEE1863B2D1C73D8DED /* ecc.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ecc.cpp; sourceTree = "<group>"; };
 		B06AE89E708E086A768E959C /* qtm_c.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = qtm_c.cpp; sourceTree = "<group>"; };
 		B0BECE1AD51C31F494AB2195 /* MetalFXScaler.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = MetalFXScaler.mm; sourceTree = "<group>"; };
+		DB4200AA0000000000000003 /* MetalPresentation.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = MetalPresentation.mm; sourceTree = "<group>"; };
+		F13000030000000000000001 /* ClawRAClient.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ClawRAClient.mm; path = RetroAchievements/ClawRAClient.mm; sourceTree = "<group>"; };
 		B12797F996E2FA278F2CD158 /* socket_manager.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = socket_manager.cpp; sourceTree = "<group>"; };
 		B190384D598A9C511CCD6248 /* vfpinstr.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vfpinstr.cpp; sourceTree = "<group>"; };
 		B1E78C6C98D5A7ABCD8E7D9A /* y2r_u.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = y2r_u.cpp; sourceTree = "<group>"; };
@@ -1027,6 +1059,8 @@
 		893355C2C94F37497FBCBC77 /* LibrarySavesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySavesView.swift; sourceTree = "<group>"; };
 		54426C84A6B39C037F897CC5 /* GameModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModel.swift; sourceTree = "<group>"; };
 		28241423FC41A88A2D49DC60 /* GameEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/GameEngine.swift"; sourceTree = SOURCE_ROOT; };
+		C1A70F0A9E2D4B6C8F10A002 /* PerformanceLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/PerformanceLog.swift"; sourceTree = SOURCE_ROOT; };
+		59230DFC7F3647FD96068D1F /* ParallelGameLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ParallelLoader/ParallelGameLoader.swift"; sourceTree = SOURCE_ROOT; };
 		9CFC43E1811FE369D223DCCC /* RetroRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "Native/Retro/RetroRuntime.cpp"; sourceTree = SOURCE_ROOT; };
 		065D1BE0A0435DA74EF46E55 /* RetroCore.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "Native/Retro/RetroCore.mm"; sourceTree = SOURCE_ROOT; };
 		90F41995ED6B1E61DE26CF77 /* RetroCoreLicenses.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "App/Legal/RetroCoreLicenses.txt"; sourceTree = SOURCE_ROOT; };
@@ -1052,6 +1086,27 @@
 		E00B8E683CCD4C52914BA378 /* ConsoleSystemIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleSystemIcon.swift; sourceTree = "<group>"; };
 		3A0891F69F274F17A451E06B /* HandheldControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandheldControls.swift; sourceTree = "<group>"; };
 		3C0D70BCF39A4A9AA1C41E07 /* HandheldControlsEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandheldControlsEditor.swift; sourceTree = "<group>"; };
+		D7571F010000000000000001 /* WiFiDropTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiDropTransfer.swift; sourceTree = "<group>"; };
+		D7571F010000000000000002 /* WiFiDropWebUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiDropWebUI.swift; sourceTree = "<group>"; };
+		D7571F010000000000000003 /* WiFiDropServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiDropServer.swift; sourceTree = "<group>"; };
+		D7571F010000000000000004 /* WiFiDropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiDropView.swift; sourceTree = "<group>"; };
+		DB4200AA0000000000000002 /* ThreeDSDisplay.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ThreeDSDisplay.metal; sourceTree = "<group>"; };
+		DB4200AA0000000000000001 /* ThreeDSDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreeDSDisplay.swift; sourceTree = "<group>"; };
+		D7571F010000000000000006 /* WiFiDropHTTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiDropHTTPTransport.swift; sourceTree = "<group>"; };
+		D7571F010000000000000007 /* AppReviewPromptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReviewPromptManager.swift; sourceTree = "<group>"; };
+		F13000010000000000000001 /* LandscapeScreenLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LandscapeScreenLayout.swift; path = LandscapeLayout/LandscapeScreenLayout.swift; sourceTree = "<group>"; };
+		F13000010000000000000002 /* LandscapeLayoutSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LandscapeLayoutSettings.swift; path = LandscapeLayout/LandscapeLayoutSettings.swift; sourceTree = "<group>"; };
+		F13000010000000000000003 /* CheatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CheatStore.swift; path = Cheats/CheatStore.swift; sourceTree = "<group>"; };
+		F13000010000000000000004 /* CheatsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CheatsOverlayView.swift; path = Cheats/CheatsOverlayView.swift; sourceTree = "<group>"; };
+		F13000010000000000000005 /* RetroAchievementsTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RetroAchievementsTypes.swift; path = RetroAchievements/RetroAchievementsTypes.swift; sourceTree = "<group>"; };
+		F13000010000000000000006 /* RetroAchievementsKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RetroAchievementsKeychain.swift; path = RetroAchievements/RetroAchievementsKeychain.swift; sourceTree = "<group>"; };
+		F13000010000000000000007 /* RetroAchievementsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RetroAchievementsManager.swift; path = RetroAchievements/RetroAchievementsManager.swift; sourceTree = "<group>"; };
+		F13000010000000000000008 /* RetroAchievementsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RetroAchievementsSettingsView.swift; path = RetroAchievements/RetroAchievementsSettingsView.swift; sourceTree = "<group>"; };
+		F13000010000000000000009 /* AchievementToastView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AchievementToastView.swift; path = RetroAchievements/AchievementToastView.swift; sourceTree = "<group>"; };
+		F1300001000000000000000A /* GameAchievementsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = GameAchievementsOverlayView.swift; path = RetroAchievements/GameAchievementsOverlayView.swift; sourceTree = "<group>"; };
+		F1300001000000000000000B /* AchievementBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AchievementBadge.swift; path = RetroAchievements/AchievementBadge.swift; sourceTree = "<group>"; };
+		D7571F010000000000000005 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		D7571F010000000000000008 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1064,6 +1119,7 @@
 				FDD4EBC0C982723187D2D9A2 /* libzstd in Frameworks */,
 				4330F8DBFF4236D746F1DB48 /* libzstdwrapper in Frameworks */,
 				06EA044BA60BC0C689E0A141 /* libseekable_format in Frameworks */,
+				F130000C0000000000000001 /* rcheevos in Frameworks */,
 				B50C13A0ED0D779561EBB66D /* libboost_iostreams.xcframework in Frameworks */,
 				B16261D74F976BFB7046ADB8 /* libboost_serialization.xcframework in Frameworks */,
 				A377016799CA03A501754FEA /* MoltenVK.xcframework in Frameworks */,
@@ -1084,6 +1140,8 @@
 				A134331F0261AA0AFA7D528E /* Metal.framework in Frameworks */,
 				1AF51CE8CAA8A11D541A5D11 /* MetalFX.framework in Frameworks */,
 				FA5F019551C7BB360FA4F182 /* MetalKit.framework in Frameworks */,
+				D7571F020000000000000005 /* Network.framework in Frameworks */,
+				D7571F020000000000000008 /* StoreKit.framework in Frameworks */,
 				D8F953E3781193569866FF93 /* QuartzCore.framework in Frameworks */,
 				5D6C868F335D21FE4A58DF5A /* Security.framework in Frameworks */,
 				ABAEBC4C778C29B72F5A43C0 /* UIKit.framework in Frameworks */,
@@ -1498,6 +1556,8 @@
 				15EA2E58069DBC1B2CB7FE08 /* LoggingDisabled.cpp */,
 				2402D95E24C1E3823244999E /* MetalFXScaler.hpp */,
 				B0BECE1AD51C31F494AB2195 /* MetalFXScaler.mm */,
+				DB4200AA0000000000000003 /* MetalPresentation.mm */,
+				F13000030000000000000001 /* ClawRAClient.mm */,
 				372307BB5501491CA877CB09 /* MetalFXSpatial.hpp */,
 				DEC81D27A68C58187B784010 /* MetalFXSpatial.mm */,
 				8251589B44BD5B70C23E9900 /* MobileDeviceProfile.hpp */,
@@ -1822,6 +1882,8 @@
 			isa = PBXGroup;
 			children = (
 				28241423FC41A88A2D49DC60 /* GameEngine.swift */,
+				C1A70F0A9E2D4B6C8F10A002 /* PerformanceLog.swift */,
+				59230DFC7F3647FD96068D1F /* ParallelGameLoader.swift */,
 				54426C84A6B39C037F897CC5 /* GameModel.swift */,
 				893355C2C94F37497FBCBC77 /* LibrarySavesView.swift */,
 				BBC76DCBBB4B94C54918059E /* GameFileIdentity.swift */,
@@ -1845,6 +1907,8 @@
 				3C0D70BCF39A4A9AA1C41E07 /* HandheldControlsEditor.swift */,
 				3A0891F69F274F17A451E06B /* HandheldControls.swift */,
 				4EB4CA304B4C1E3F56F4514F /* GameScreen.swift */,
+				DA012B3684E21DE5F7A4CA5E /* ControllerConsole.swift */,
+				B2AF4B29007916A0AB5A1212 /* ExternalDisplaySceneDelegate.swift */,
 				1BFEF9EB2AB32DA5B0D87044 /* GameUtilitiesOverlay.swift */,
 				9B788149FE60C1E52B129449 /* ClawApp.swift */,
 				14EFB0DC58541D49F3A0DACF /* ConsoleHomeView.swift */,
@@ -1860,6 +1924,25 @@
 				F10100000000000000000002 /* LegalDocument.swift */,
 				E5E06DF78B7E871E570EE01F /* Library.swift */,
 				2D599AEDEF45F7C1675F2081 /* OrientationPolicy.swift */,
+				D7571F010000000000000001 /* WiFiDropTransfer.swift */,
+				D7571F010000000000000002 /* WiFiDropWebUI.swift */,
+				D7571F010000000000000003 /* WiFiDropServer.swift */,
+				D7571F010000000000000004 /* WiFiDropView.swift */,
+				DB4200AA0000000000000002 /* ThreeDSDisplay.metal */,
+				DB4200AA0000000000000001 /* ThreeDSDisplay.swift */,
+				D7571F010000000000000006 /* WiFiDropHTTPTransport.swift */,
+				D7571F010000000000000007 /* AppReviewPromptManager.swift */,
+				F13000010000000000000001 /* LandscapeScreenLayout.swift */,
+				F13000010000000000000002 /* LandscapeLayoutSettings.swift */,
+				F13000010000000000000003 /* CheatStore.swift */,
+				F13000010000000000000004 /* CheatsOverlayView.swift */,
+				F13000010000000000000005 /* RetroAchievementsTypes.swift */,
+				F13000010000000000000006 /* RetroAchievementsKeychain.swift */,
+				F13000010000000000000007 /* RetroAchievementsManager.swift */,
+				F13000010000000000000008 /* RetroAchievementsSettingsView.swift */,
+				F13000010000000000000009 /* AchievementToastView.swift */,
+				F1300001000000000000000A /* GameAchievementsOverlayView.swift */,
+				F1300001000000000000000B /* AchievementBadge.swift */,
 				D723C5331466537531567890 /* PrivacyInfo.xcprivacy */,
 				FFEFE9427949D46E67A2FF46 /* Legal */,
 			);
@@ -2221,8 +2304,10 @@
 				996ADF46029F4F7260A7854C /* MetalFX.framework */,
 				FEF9C3C9E63BC6424D822274 /* MetalKit.framework */,
 				D6801E55A30F9630C3E47C93 /* MoltenVK.xcframework */,
+				D7571F010000000000000005 /* Network.framework */,
 				B47C3B3C0C615334BCECB0B4 /* QuartzCore.framework */,
 				10BB85DC7638C43287E55987 /* Security.framework */,
+				D7571F010000000000000008 /* StoreKit.framework */,
 				71DF44F037F8E4E65E7C7F5C /* UIKit.framework */,
 			);
 			name = Frameworks;
@@ -2351,6 +2436,7 @@
 				A4E0EA943C40CB51A7716DAC /* libzstd */,
 				153F5DEF8D19E13D7A9600B0 /* libzstdwrapper */,
 				6F563D46971858B2DF691EEE /* libseekable_format */,
+				F130000B0000000000000001 /* rcheevos */,
 			);
 			productName = Claw;
 			productReference = A1D078D1F95048C4A36A3231 /* Claw.app */;
@@ -2370,6 +2456,7 @@
 				3CEC986B964DC9DD4C653C4A /* PBXTargetDependency */,
 				42B769031EB2CC99E691F992 /* PBXTargetDependency */,
 				E146FC7127BFBA1D8D7DDB8A /* PBXTargetDependency */,
+				F130000D0000000000000001 /* PBXTargetDependency */,
 			);
 			name = ClawNative;
 			packageProductDependencies = (
@@ -2377,6 +2464,7 @@
 				7F8C688584835F64C52BC7D1 /* libzstd */,
 				531F77C25E076E475DBF1671 /* libzstdwrapper */,
 				C7686A2615A6CEFE6625D678 /* libseekable_format */,
+				F130000B0000000000000002 /* rcheevos */,
 			);
 			productName = ClawNative;
 			productReference = E0366BFE1046BD0FB85C660E /* libClawNative.a */;
@@ -2409,6 +2497,7 @@
 			packageReferences = (
 				1638706FB9F4AC3028F8E055 /* XCLocalSwiftPackageReference "ThirdParty/SharedDependencies" */,
 				DD0DDF1C2F28DE8750A38CDA /* XCLocalSwiftPackageReference "ThirdParty/Zstd" */,
+				F130000A0000000000000001 /* XCRemoteSwiftPackageReference "rcheevos" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 2F51AD0C70302EE1984DD9C0 /* Products */;
@@ -2496,6 +2585,8 @@
 				AC4CF3B92855ACEE28E8CA75 /* ClawCore.mm in Sources */,
 				A286507DBB04A2B712A98EFF /* LoggingDisabled.cpp in Sources */,
 				52C259CBE961A3BB7170AE7B /* MetalFXScaler.mm in Sources */,
+				DB4200BB0000000000000003 /* MetalPresentation.mm in Sources */,
+				F13000040000000000000001 /* ClawRAClient.mm in Sources */,
 				DAF1D202AA07F90512C546A1 /* MetalFXSpatial.mm in Sources */,
 				F195023B6F5C5D9CF0788B2C /* MobileDeviceProfile.mm in Sources */,
 				A58CA6A512CACD32FFCC7516 /* SessionCleanup.cpp in Sources */,
@@ -2879,6 +2970,8 @@
 				28EE9B881EB3B4FBD17423A6 /* ImportedSkin.swift in Sources */,
 				040BB0F87E131E6E05B0D4A3 /* DeltaSkinArchive.swift in Sources */,
 				E61CE51099D585AC3F501015 /* GameEngine.swift */,
+				C1A70F0A9E2D4B6C8F10A001 /* PerformanceLog.swift in Sources */,
+				111B7ADCE93C453B8AC9C7F1 /* ParallelGameLoader.swift */,
 				58E3BF92560EEFAC9058673D /* GameModel.swift in Sources */,
 				662C16481B1017ED528CBD0B /* LibrarySavesView.swift in Sources */,
 				340F37A85B442C7006526E98 /* GameFileIdentity.swift in Sources */,
@@ -2892,6 +2985,8 @@
 				73DA034389C8F742A6A2D1B0 /* AudioActivation.swift in Sources */,
 				760590620BC602FA4B22E39D /* GameControls.swift in Sources */,
 				45453C2D82321B51B3E83956 /* GameScreen.swift in Sources */,
+				9D769209093FAD950AABC764 /* ControllerConsole.swift in Sources */,
+				847E57D02501CCA10F6AE089 /* ExternalDisplaySceneDelegate.swift in Sources */,
 				D4E3342F772AB529A6779727 /* GameUtilitiesOverlay.swift in Sources */,
 				810DD1900897BC0B1E462E1F /* GameplayLayout.swift in Sources */,
 				700BCA56F7E44DC590EF41EA /* HandheldControlsEditor.swift in Sources */,
@@ -2910,6 +3005,25 @@
 				F10100000000000000000001 /* LegalDocument.swift in Sources */,
 				F831E793CA4B8890661C89CE /* Library.swift in Sources */,
 				81C70AAA8AB011574BD51740 /* OrientationPolicy.swift in Sources */,
+				D7571F020000000000000001 /* WiFiDropTransfer.swift in Sources */,
+				D7571F020000000000000002 /* WiFiDropWebUI.swift in Sources */,
+				D7571F020000000000000003 /* WiFiDropServer.swift in Sources */,
+				D7571F020000000000000004 /* WiFiDropView.swift in Sources */,
+				DB4200BB0000000000000002 /* ThreeDSDisplay.metal in Sources */,
+				DB4200BB0000000000000001 /* ThreeDSDisplay.swift in Sources */,
+				D7571F020000000000000006 /* WiFiDropHTTPTransport.swift in Sources */,
+				D7571F020000000000000007 /* AppReviewPromptManager.swift in Sources */,
+				F13000020000000000000001 /* LandscapeScreenLayout.swift in Sources */,
+				F13000020000000000000002 /* LandscapeLayoutSettings.swift in Sources */,
+				F13000020000000000000003 /* CheatStore.swift in Sources */,
+				F13000020000000000000004 /* CheatsOverlayView.swift in Sources */,
+				F13000020000000000000005 /* RetroAchievementsTypes.swift in Sources */,
+				F13000020000000000000006 /* RetroAchievementsKeychain.swift in Sources */,
+				F13000020000000000000007 /* RetroAchievementsManager.swift in Sources */,
+				F13000020000000000000008 /* RetroAchievementsSettingsView.swift in Sources */,
+				F13000020000000000000009 /* AchievementToastView.swift in Sources */,
+				F1300002000000000000000A /* GameAchievementsOverlayView.swift in Sources */,
+				F1300002000000000000000B /* AchievementBadge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2937,13 +3051,17 @@
 			isa = PBXTargetDependency;
 			productRef = C7686A2615A6CEFE6625D678 /* libseekable_format */;
 		};
+		F130000D0000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = F130000B0000000000000002 /* rcheevos */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		25817425260FFD47185E4AA0 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"ThirdParty/Dependencies/Boost\"",
@@ -2974,6 +3092,10 @@
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/osa/include",
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/tsl/include",
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/xxhash/include",
+					"$(SRCROOT)/.build-headers/rcheevos",
+					"$(CI_DERIVED_DATA_PATH)/SourcePackages/checkouts/rcheevos/include",
+					"$(OBJROOT)/../../../../SourcePackages/checkouts/rcheevos/include",
+					"$(BUILD_DIR)/../../SourcePackages/checkouts/rcheevos/include",
 					"$(inherited)",
 				);
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -3010,7 +3132,7 @@
 		36C72DA67713D69F0CFBA877 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
 				CITRA_USE_DISCORD_PRESENCE = OFF;
@@ -3103,7 +3225,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0ED563E0B44E19C1FF7AF6D7 /* Signing.xcconfig */;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconOrange AppIconBlue AppIconGreen AppIconRed";
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -3145,7 +3267,7 @@
 		D20CB5349E95BFA7F81FA79F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"ThirdParty/Dependencies/Boost\"",
@@ -3176,6 +3298,10 @@
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/osa/include",
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/tsl/include",
 					"$(SRCROOT)/ThirdParty/SharedDependencies/Sources/xxhash/include",
+					"$(SRCROOT)/.build-headers/rcheevos",
+					"$(CI_DERIVED_DATA_PATH)/SourcePackages/checkouts/rcheevos/include",
+					"$(OBJROOT)/../../../../SourcePackages/checkouts/rcheevos/include",
+					"$(BUILD_DIR)/../../SourcePackages/checkouts/rcheevos/include",
 					"$(inherited)",
 				);
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -3213,7 +3339,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0ED563E0B44E19C1FF7AF6D7 /* Signing.xcconfig */;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconOrange AppIconBlue AppIconGreen AppIconRed";
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -3255,7 +3381,7 @@
 		EA40035A08AE9E8DD9D97144 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.3.0;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
 				CITRA_USE_DISCORD_PRESENCE = OFF;
@@ -3386,6 +3512,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		F130000A0000000000000001 /* XCRemoteSwiftPackageReference "rcheevos" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/RetroAchievements/rcheevos";
+			requirement = {
+				kind = revision;
+				revision = 1433173220a7eaede6a9ed7a18e94117be1821e0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		153F5DEF8D19E13D7A9600B0 /* libzstdwrapper */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -3418,6 +3555,16 @@
 		DC71B7D365C69103FB96C20A /* SharedDependencies */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SharedDependencies;
+		};
+		F130000B0000000000000001 /* rcheevos */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F130000A0000000000000001 /* XCRemoteSwiftPackageReference "rcheevos" */;
+			productName = rcheevos;
+		};
+		F130000B0000000000000002 /* rcheevos */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F130000A0000000000000001 /* XCRemoteSwiftPackageReference "rcheevos" */;
+			productName = rcheevos;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

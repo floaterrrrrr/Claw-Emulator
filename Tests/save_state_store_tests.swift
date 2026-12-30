@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+#if os(Linux)
+// These fixtures use local files only. Darwin tests exercise real file
+// coordination, which is unavailable in Linux Foundation.
+final class NSFileCoordinator {
+    func coordinate(readingItemAt source: URL, options: [Int], error: inout NSError?,
+                    byAccessor read: (URL) -> Void) {
+        read(source)
+    }
+}
+#endif
+
 @main enum Tests {
     static func main() async throws {
         let directory = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("states")
@@ -35,13 +46,13 @@ import Foundation
         try Data("invalid JSON".utf8).write(to: metadata)
         let recovered = try await store.list(title: title); assert(recovered.count == 5)
         let exported = try await store.export(title: title, entry: manual[0])
-        let originalBytes = try Data(contentsOf: await store.file(title, 1))
+        let originalBytes = try Data(contentsOf: store.file(title, 1))
         let exportedBytes = try Data(contentsOf: exported)
         assert(exportedBytes == originalBytes)
         let imported = try await store.importSnapshot(from: exported, title: title, core: 0)
         assert(imported.first { $0.slot == 3 }?.name == "Imported save")
-        let preservedBytes = try Data(contentsOf: await store.file(title, 1))
-        let importedBytes = try Data(contentsOf: await store.file(title, 3))
+        let preservedBytes = try Data(contentsOf: store.file(title, 1))
+        let importedBytes = try Data(contentsOf: store.file(title, 3))
         assert(preservedBytes == originalBytes && importedBytes == originalBytes)
         assert(imported.filter { $0.kind == .auto }.count == 3)
         _ = try await store.record(title: title, slot: 3, name: "Before the boss")
@@ -56,7 +67,7 @@ import Foundation
         for slot in 4...8 { try fixture(slot) }
         do { _ = try await store.importSnapshot(from: exported, title: title, core: 0); assertionFailure("A full manual slot set must not be overwritten") }
         catch {}
-        let afterFullImport = try Data(contentsOf: await store.file(title, 3))
+        let afterFullImport = try Data(contentsOf: store.file(title, 3))
         assert(afterFullImport == originalBytes)
         let shortFile = directory.appendingPathComponent("incomplete.cst")
         try Data(repeating: 0, count: 100).write(to: shortFile)
@@ -64,7 +75,7 @@ import Foundation
         catch {}
         let emptyTitle = try await store.list(title: 0); assert(emptyTitle.isEmpty)
         let other = try await store.list(title: title+1); assert(other.isEmpty)
-        let snapshot = await store.file(title, 1)
+        let snapshot = store.file(title, 1)
         let preview = URL(fileURLWithPath: snapshot.path + ".png")
         try Data([137,80,78,71]).write(to: preview)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: snapshot.path)
@@ -96,7 +107,7 @@ import Foundation
         assert(!FileManager.default.fileExists(atPath: preview.path))
         assert(!FileManager.default.fileExists(atPath: highURL.path))
         let retroTitle: UInt64 = 0xC100000000000001
-        let retroFile = await store.file(retroTitle, 1)
+        let retroFile = store.file(retroTitle, 1)
         var retro = Data(repeating: 0, count: 257)
         retro.replaceSubrange(0..<4, with: [67,82,83,1])
         for index in 0..<8 { retro[4+index] = UInt8(truncatingIfNeeded: retroTitle >> (index*8)) }

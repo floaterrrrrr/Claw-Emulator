@@ -12,7 +12,7 @@ Verify these are deployed and anonymously accessible before entering them in App
 
 ## Privacy questionnaire facts
 
-Claw has no account, ads, analytics SDK, developer telemetry, remote cover catalogue, or developer-operated game upload/backup service. Imported files, preferences, save data, console keys and launch diagnostics stay in local app storage. iOS backup, chosen share destinations, optional camera/microphone input and networking requested by imported software are described in the policy. Support email is voluntary and used to reply.
+Claw has no account of its own, ads, analytics SDK, developer telemetry, or developer-operated game upload/backup service. Optional RetroAchievements sign-in, box art downloads and local-network Wi-Fi Drop are described in the policy and in `privacy_answer_draft`; the account owner must decide how RetroAchievements affects the questionnaire. Imported files, preferences, save data, console keys and launch diagnostics stay in local app storage. iOS backup, chosen share destinations, optional camera/microphone input and networking requested by imported software are described in the policy. Support email is voluntary and used to reply.
 
 Apple defines collection as off-device transmission accessible to the developer or partners beyond servicing a request in real time. Data processed entirely on device is not collected for the nutrition label. Optional support correspondence can be omitted only if it meets **all** Apple's optional-disclosure criteria. The account owner must confirm actual support practices and the exact submitted binary before saving “Data Not Collected”; this document does not claim a questionnaire was submitted. No tracking is implemented by Claw.
 

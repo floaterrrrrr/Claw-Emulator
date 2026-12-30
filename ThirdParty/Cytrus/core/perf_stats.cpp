@@ -2,6 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#if CLAW_ENABLE_METALFX
+#include "DisplayTelemetry.hpp"
+#include "ParallelLoader/Telemetry.hpp"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <iterator>
@@ -105,12 +109,22 @@ void PerfStats::EndSystemFrame() {
 
     previous_frame_length = frame_end - previous_frame_end;
     previous_frame_end = frame_end;
+#if CLAW_ENABLE_METALFX
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    Claw::Perf::SystemFrame(Milliseconds(frame_time).count(),
+                            Milliseconds(previous_frame_length).count());
+#endif
 }
 
 void PerfStats::EndGameFrame() {
     std::scoped_lock lock{object_mutex};
 
     game_frames += 1;
+#if CLAW_ENABLE_METALFX
+    const double swapped = Claw::DisplayNow();
+    Claw::displayTelemetry.game.Record(swapped);
+    Claw::frameIntervals.Record(swapped);
+#endif
     PerfStats::game_frames_updated = true;
 }
 

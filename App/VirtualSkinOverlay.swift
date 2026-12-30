@@ -8,10 +8,10 @@ import UIKit
 @MainActor enum SkinArtworkSnapshot {
     static func image(skin: ControllerSkin?, layout: ControllerSkinLayout?, opacity: Double,
                       system: GameSystem, imported: ImportedSkinSession?, size: CGSize,
-                      displayScale: CGFloat) -> UIImage? {
+                      displayScale: CGFloat, preview: Bool = false) -> UIImage? {
         guard let layout, let scale = SkinRasterBudget.scale(for: size, displayScale: displayScale) else { return nil }
         let artwork = VirtualSkinOverlay(skin: skin, layout: layout, opacity: opacity,
-                                         system: system, imported: imported)
+                                         system: system, imported: imported, preview: preview)
             .frame(width: size.width, height: size.height)
             .environment(\.displayScale, scale)
             .environment(\.colorScheme, .dark)
@@ -31,13 +31,15 @@ struct VirtualSkinOverlay: View {
     let opacity: Double
     var system: GameSystem = .threeDS
     var imported: ImportedSkinSession? = nil
+    var preview = false
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let imported, let layout {
                 if let background = imported.images[imported.variant.background] {
-                    Image(uiImage: background).resizable()
-                        .frame(width: layout.canvas.width, height: layout.canvas.height)
-                        .position(x: layout.canvas.midX, y: layout.canvas.midY)
+                    Self.backgroundImage(background, crop: layout.backgroundCropRect)
+                        .resizable()
+                        .frame(width: layout.backgroundRect.width, height: layout.backgroundRect.height)
+                        .position(x: layout.backgroundRect.midX, y: layout.backgroundRect.midY)
                 }
                 // Enumerate rather than keying by input: a valid skin may draw
                 // the same input in more than one visual region. The layout
@@ -48,6 +50,24 @@ struct VirtualSkinOverlay: View {
                        layout.importedFrames.indices.contains(index) {
                         let frame = layout.importedFrames[index]
                         Image(uiImage: image).resizable().frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                    }
+                }
+            } else if let layout, layout.isMinimalFloating {
+                // Only the picker draws screen placeholders. During gameplay
+                // the black view and the two actual displays show through.
+                if preview {
+                    ForEach([layout.gameplay.top, layout.gameplay.bottom].indices, id: \.self) { index in
+                        let frame = index == 0 ? layout.gameplay.top : layout.gameplay.bottom
+                        Rectangle().fill(Color(white: 0.12))
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                    }
+                }
+                ForEach(layout.artFrames.keys.sorted(), id: \.self) { key in
+                    if let frame = layout.artFrames[key] {
+                        FloatingControlArtwork(key: key, preview: preview)
+                            .frame(width: frame.width, height: frame.height)
                             .position(x: frame.midX, y: frame.midY)
                     }
                 }
@@ -99,11 +119,59 @@ struct VirtualSkinOverlay: View {
                 Spacer()
                 ClawScratches().stroke(.white.opacity(0.12), lineWidth: 1).frame(width: 22, height: 90)
             }.padding(.horizontal, 10)
-        }.frame(width: layout.canvas.width, height: layout.canvas.height)
-            .position(x: layout.canvas.midX, y: layout.canvas.midY)
+        }.frame(width: layout.backgroundRect.width, height: layout.backgroundRect.height)
+            .position(x: layout.backgroundRect.midX, y: layout.backgroundRect.midY)
+    }
+
+    private static func backgroundImage(_ image: UIImage, crop: CGRect) -> Image {
+        guard crop.width > 0, crop.height > 0,
+              crop != CGRect(x: 0, y: 0, width: 1, height: 1),
+              let cg = image.cgImage else {
+            return Image(uiImage: image)
+        }
+        let pixelRect = CGRect(
+            x: crop.minX * CGFloat(cg.width),
+            y: crop.minY * CGFloat(cg.height),
+            width: crop.width * CGFloat(cg.width),
+            height: crop.height * CGFloat(cg.height)
+        ).integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard !pixelRect.isNull, !pixelRect.isEmpty, let cropped = cg.cropping(to: pixelRect) else {
+            return Image(uiImage: image)
+        }
+        return Image(uiImage: UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation))
     }
 }
-private struct ObsidianDPad: Shape {
+private struct FloatingControlArtwork: View {
+    let key: String
+    let preview: Bool
+    var body: some View {
+        ZStack {
+            if key == "dpad" {
+                SkinDPad().fill(.white.opacity(0.12))
+                SkinDPad().stroke(.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+            } else if key == "circle" {
+                Circle().strokeBorder(.white.opacity(0.45), lineWidth: 1.5)
+                // The real movable thumb cap belongs to CirclePad.
+                if preview { Circle().fill(.white.opacity(0.65)).scaleEffect(0.38) }
+            } else {
+                let small = key == "select" || key == "start"
+                let pill = small || key == "l" || key == "r"
+                Capsule().fill(.white.opacity(0.09))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.5), lineWidth: 1.25))
+                    .padding(.vertical, pill ? 7 : 3)
+                    .padding(.horizontal, 3)
+                if key == "menu" {
+                    Image(systemName: "gearshape").font(.system(size: 15, weight: .medium))
+                } else {
+                    Text(key.uppercased()).font(.system(size: small ? 11 : 17, weight: .semibold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 5)
+                }
+            }
+        }.foregroundStyle(.white.opacity(0.8))
+    }
+}
+
+private struct SkinDPad: Shape {
     func path(in rect: CGRect) -> Path {
         let points: [(CGFloat, CGFloat)] = [(0.35,0.03),(0.65,0.03),(0.65,0.35),(0.97,0.35),
             (0.97,0.65),(0.65,0.65),(0.65,0.97),(0.35,0.97),(0.35,0.65),(0.03,0.65),(0.03,0.35),(0.35,0.35)]
@@ -122,8 +190,8 @@ private struct ObsidianControlArtwork: View {
             let w = geometry.size.width, h = geometry.size.height
             ZStack {
                 if key == "dpad" {
-                    ObsidianDPad().fill(fill).padding(5)
-                    ObsidianDPad().stroke(Color(white: 0.76), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round)).padding(5)
+                    SkinDPad().fill(fill).padding(5)
+                    SkinDPad().stroke(Color(white: 0.76), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round)).padding(5)
                     ForEach(0..<4, id: \.self) { index in
                         Capsule().fill(Color(white: 0.8)).frame(width: 2, height: h * 0.10)
                             .offset(y: -h * 0.28).rotationEffect(.degrees(Double(index) * 90))

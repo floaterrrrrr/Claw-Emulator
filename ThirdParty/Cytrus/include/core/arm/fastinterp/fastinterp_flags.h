@@ -72,7 +72,12 @@ struct LazyFlags {
         MaterializeSlow();
     }
 
-    __attribute__((noinline)) void MaterializeSlow() {
+#if defined(__clang__) || defined(__GNUC__)
+    __attribute__((noinline))
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
+    void MaterializeSlow() {
         const u32 n = result >> 31;
         const u32 z = (result == 0) ? 1u : 0u;
         u32 c = 0;

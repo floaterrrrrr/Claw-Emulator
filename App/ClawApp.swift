@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
 #if !CLAW_FRONTEND_FIXTURE
 @main struct ClawApp: App {
     @UIApplicationDelegateAdaptor(ClawAppDelegate.self) private var appDelegate
+    init() {
+        ThreeDSDisplay.migrate(.standard)
+        Claw3DSSetPredictiveShaderCaching(ThreeDSDisplay.predictiveCaching(in: .standard))
+        // Left behind if Claw was closed while a backup was being shared.
+        DiskStore.removeSaveExports()
+    }
     var body: some Scene { WindowGroup { LibraryView().modifier(ClawStyle()) } }
 }
 #endif
@@ -30,11 +37,17 @@ struct LibraryView: View {
     @State private var saveRevision = 0
     @State private var resumeSlots: [UUID: Int] = [:]
     @State private var latestSaves: [UUID: SaveEntry] = [:]
+    @State private var latestSavePreviews: [UUID: URL] = [:]
     @State private var saveTransfer = false
-    @AppStorage("resolution") private var resolution = 2
+    @State private var pickingPhoto = false
+    @State private var photoPickerTarget: UUID?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var fetchingBoxArt = false
+    @State private var wifiDropPresented = false
+    @AppStorage("onlineBoxArtEnabled") private var onlineBoxArtEnabled = false
+    @AppStorage("claw.skinRevision") private var skinRevision = 0
     @AppStorage("automaticGraphicsProfile") private var automatic = true
     @AppStorage("cpuClock") private var cpuClock = 100
-    @AppStorage("metalFXInput") private var metalFX = 2
     @AppStorage("asyncShaderCompilation") private var asyncShaderCompilation = true
     private let store = SaveStateStore(directory: DiskStore.coreDirectory.appendingPathComponent("save_states"))
     var body: some View {
@@ -44,16 +57,28 @@ struct LibraryView: View {
             if launch == nil {
                 ConsoleHomeView(games: library.games, busy: library.busy || preparingLaunch || saveTransfer, exporting: exporting,
                     notice: library.notice, resumeSlots: resumeSlots, saveRevision: saveRevision, store: store,
-                    onImport: { openImport(.game) }, onImportKeys: { openImport(.keys) }, onExport: export,
+                    onImport: { openImport(.game) }, onWiFiDrop: { wifiDropPresented = true },
+                    onImportKeys: { openImport(.keys) }, onExport: export,
                     onLaunch: { game, resume in
                         startGame(GameLaunch(game: game, slot: resume ? resumeSlots[game.id] : nil,
                                              skipAutoResume: !resume))
-                    }, onLoad: { game, entry in pendingLoad = GameLaunch(game: game, slot: entry.slot) },
+                    }, onLoad: { game, entry in
+                        guard RetroAchievementsManager.shared.sessionPolicy(for: game.platform).allowsStateLoading else {
+                            library.error = "Loading save states is \(RetroAchievementsSessionPolicy.blockedStatus.lowercased())."
+                            return
+                        }
+                        pendingLoad = GameLaunch(game: game, slot: entry.slot)
+                    },
                     onFavorite: { game in
                         Task { await library.update(id: game.id) { $0.favorite = !($0.favorite ?? false) } }
                     }, onCover: { openImport(.cover($0.id)) }, onRemoveCover: removeCover,
                     onDelete: { game in deletingGame = game; showingDeleteConfirmation = true },
-                    latestSaves: latestSaves, onSavesChanged: {
+                    onPickPhoto: { game in photoPickerTarget = game.id; pickingPhoto = true },
+                    onResetCover: resetCover,
+                    fetchingBoxArt: fetchingBoxArt,
+                    onFetchBoxArt: { game in Task { await fetchSingleBoxArt(game) } },
+                    onFetchMissingBoxArt: { Task { await fetchBoxArt(explicit: true) } },
+                    latestSaves: latestSaves, latestSavePreviews: latestSavePreviews, onSavesChanged: {
                         saveRevision += 1
                         Task { await refreshLatest() }
                     }, onTransferActivity: { saveTransfer = $0 })
@@ -101,11 +126,27 @@ struct LibraryView: View {
                 library.error = "Could not open the file provider. In Google Drive, use Send a copy > Open in Claw, or save the ROM to On My iPhone first. (\(error.localizedDescription))"
             }
         }
-        .fullScreenCover(item: $launch, onDismiss: { saveRevision += 1; Task { await refreshLatest() } }) { request in
+        .photosPicker(isPresented: $pickingPhoto, selection: $selectedPhotoItem, matching: .images)
+        .onChange(of: pickingPhoto) { _, presented in
+            if !presented && selectedPhotoItem == nil { photoPickerTarget = nil }
+        }
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item, let id = photoPickerTarget else { return }
+            selectedPhotoItem = nil
+            photoPickerTarget = nil
+            importPhotoCover(item, gameID: id)
+        }
+        .background { ConsoleTouchMonitor().allowsHitTesting(false) }
+        .fullScreenCover(item: $launch, onDismiss: {
+            saveRevision += 1
+            Task { await refreshLatest() }
+            AppReviewPromptManager.shared.exitGameplay()
+        }) { request in
+            let display = ThreeDSDisplay.current()
             GameScreen(game: request.game,
-                resolution: automatic ? Int(Claw3DSDefaultResolution()) : resolution,
+                resolution: display.scale,
                 cpuClock: automatic ? 100 : cpuClock, asyncShaders: asyncShaderCompilation,
-                upscaleInput: Claw3DSMetalFXSupported() ? (automatic ? Int(Claw3DSDefaultMetalFXInput()) : metalFX) : 0,
+                displayOptions: display.options,
                 initialStateSlot: request.slot,
                 onLoaded: { title in
                     Task {
@@ -124,7 +165,12 @@ struct LibraryView: View {
                 .ignoresSafeArea(.container)
                 .statusBarHidden(true).interactiveDismissDisabled()
         }
-        .sheet(item: $archive) { ShareSheet(url: $0.url) }
+        .sheet(item: $archive) { ShareSheet(url: $0.url, onFinished: DiskStore.removeSaveExports) }
+        .sheet(isPresented: $wifiDropPresented) {
+            WiFiDropView { url, fileName in
+                await handleWiFiDropFile(url: url, fileName: fileName)
+            }
+        }
         .confirmationDialog("Delete \(deletingGame.map { ConsoleCatalog.displayName($0.name) } ?? "game")?",
             isPresented: $showingDeleteConfirmation, titleVisibility: .visible) {
             if let game = deletingGame {
@@ -146,6 +192,12 @@ struct LibraryView: View {
         }
         .clawMessage("Could not complete that", message: $library.error)
         .task {
+            ThreeDSDisplay.migrate(.standard)
+            AppReviewPromptManager.shared.noteHomeVisible()
+            RetroAchievementsManager.shared.restoreSessionIfAvailable()
+            Task.detached(priority: .utility) {
+                Claw3DSWarmMetalPipelines()
+            }
             // Earlier builds cached remote covers. Remove them once without
             // blocking the library or the emulation thread.
             Task.detached(priority: .background) {
@@ -160,9 +212,15 @@ struct LibraryView: View {
                     UserDefaults.standard.set(true, forKey: preference)
                 } catch { /* Retry on the next launch. */ }
             }
-            if metalFX == 3 { metalFX = 2 }
             await library.refreshIdentities()
             await refreshLatest()
+            if onlineBoxArtEnabled {
+                await fetchBoxArt(explicit: false)
+            }
+        }
+        .onChange(of: onlineBoxArtEnabled) { _, enabled in
+            guard enabled else { return }
+            Task { await fetchBoxArt(explicit: false) }
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -179,18 +237,23 @@ struct LibraryView: View {
     }
     private func startGame(_ request: GameLaunch) {
         guard !preparingLaunch, !saveTransfer, launch == nil else { return }
-        preparingLaunch = true
-        Task {
+        LaunchTiming.shared.begin(gameID: request.game.id)
+        Task.detached(priority: .utility) {
             await DiskArtwork.clearLibraryCache()
-            if UIApplication.shared.applicationState == .active { launch = request }
-            preparingLaunch = false
+        }
+        if UIApplication.shared.applicationState == .active {
+            var request = request
+            // Hardcore boots from the game's own save, never a snapshot.
+            request.slot = RetroAchievementsManager.shared.sessionPolicy(for: request.game.platform)
+                .launchSlot(request.slot)
+            launch = request
         }
     }
     private var importTypes: [UTType] {
         switch importTarget {
         case .cover: return [.image]
         case .keys: return [.plainText]
-        case .game: return (GameSystem.allCases.flatMap(\.extensions) + ["7z", "zip"])
+        case .game: return (GameSystem.allCases.flatMap(\.extensions) + ["7z", "zip"] + ImportedSkin.packageExtensions)
                 .compactMap { UTType(filenameExtension: $0) } + [.data, .archive]
         }
     }
@@ -200,22 +263,124 @@ struct LibraryView: View {
         Task {
             switch target {
             case .keys: await library.importFile(url, keys: true)
-            case .game: await library.importFile(url, keys: false)
+            case .game:
+                // Files and share sheets enter through the same path as the library picker.
+                if ImportedSkin.isPackage(url) {
+                    do {
+                        let skin = try await ImportedSkinStore.shared.importFile(url)
+                        skinRevision += 1
+                        library.notice = "Imported \(skin.name). Select it in Controls & skins for \(skin.system.shortTitle)."
+                    } catch { library.error = error.localizedDescription }
+                    return
+                }
+                await library.importFile(url, keys: false)
+                if onlineBoxArtEnabled {
+                    await fetchBoxArt(explicit: false)
+                }
             case .cover(let id):
                 var old: URL?
                 do {
-                    let file = try await Task.detached(priority: .utility) { try CoverImporter.store(source: url, gameID: id) }.value
+                    let stored = try await Task.detached(priority: .utility) {
+                        try CoverImporter.storeImported(source: url, gameID: id)
+                    }.value
                     let saved = await library.update(id: id) { game in
                         old = game.coverURL
-                        game.coverFile = file; game.coverRemoved = false
+                        game.coverFile = stored.file
+                        game.accentRGB = stored.accentRGB ?? game.accentRGB
+                        game.coverRemoved = false
                     }
-                    let unused = saved ? old : DiskStore.coverDirectory.appendingPathComponent(file)
+                    let unused = saved ? old : DiskStore.coverDirectory.appendingPathComponent(stored.file)
                     if let unused {
                         _ = await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: unused) }.value
                     }
                 } catch { library.error = error.localizedDescription }
             }
             await refreshLatest()
+        }
+    }
+    private func importPhotoCover(_ item: PhotosPickerItem, gameID id: UUID) {
+        Task {
+            var old: URL?
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let stored = try await Task.detached(priority: .utility) {
+                    try CoverImporter.storeImage(data: data, gameID: id)
+                }.value
+                let saved = await library.update(id: id) { game in
+                    old = game.coverURL
+                    game.coverFile = stored.file
+                    game.accentRGB = stored.accentRGB ?? game.accentRGB
+                    game.coverRemoved = false
+                }
+                let unused = saved ? old : DiskStore.coverDirectory.appendingPathComponent(stored.file)
+                if let unused {
+                    _ = await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: unused) }.value
+                }
+            } catch { library.error = error.localizedDescription }
+            await refreshLatest()
+        }
+    }
+    private func resetCover(_ game: Game) {
+        Task {
+            var old: URL?
+            let saved = await library.update(id: game.id) { current in
+                old = current.coverURL
+                current.coverFile = nil
+                current.coverRemoved = false
+                current.accentRGB = nil
+            }
+            if saved, let old {
+                _ = await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: old) }.value
+            }
+            await library.refreshIdentities()
+            await refreshLatest()
+        }
+    }
+    private func fetchBoxArt(explicit: Bool) async {
+        guard !fetchingBoxArt else { return }
+        guard explicit || onlineBoxArtEnabled else { return }
+        fetchingBoxArt = true
+        defer { fetchingBoxArt = false }
+        let batch = await OnlineBoxArtService.shared.fetchMissingCovers(for: library.games, explicit: explicit)
+        if !batch.updates.isEmpty {
+            await library.applyAutoCovers(batch.updates.map {
+                (id: $0.id, file: $0.file, accentRGB: $0.accentRGB, clearRemoved: $0.clearRemoved)
+            })
+            if explicit {
+                library.notice = "Updated box art for \(batch.updates.count) \(batch.updates.count == 1 ? "game" : "games")."
+            }
+        } else if explicit {
+            if let error = batch.networkError {
+                library.error = "Could not download box art: \(error)"
+            } else if batch.attempted == 0 {
+                library.notice = "All games already have full box art."
+            } else {
+                library.notice = "No additional retail box art matches were found."
+            }
+        }
+    }
+    private func fetchSingleBoxArt(_ game: Game) async {
+        guard !fetchingBoxArt else { return }
+        fetchingBoxArt = true
+        defer { fetchingBoxArt = false }
+        let result = await OnlineBoxArtService.shared.fetchSingleCover(for: game)
+        if let update = result.update {
+            var oldCustom: URL?
+            let saved = await library.update(id: game.id) { current in
+                oldCustom = current.coverURL
+                current.coverFile = nil
+                current.coverRemoved = false
+                current.autoCoverFile = update.file
+                if let rgb = update.accentRGB { current.accentRGB = rgb }
+            }
+            if saved, let oldCustom {
+                _ = await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: oldCustom) }.value
+            }
+            library.notice = "Box art updated for \(ConsoleCatalog.displayName(game.name))."
+        } else if let message = result.message {
+            library.notice = message
         }
     }
     private func removeCover(_ game: Game) {
@@ -235,28 +400,128 @@ struct LibraryView: View {
     private func refreshLatest() async {
         var slots: [UUID: Int] = [:]
         var entries: [UUID: SaveEntry] = [:]
+        var previews: [UUID: URL] = [:]
         for game in library.games {
             guard let title = game.titleID, let entry = try? await store.list(title: title).first else { continue }
             slots[game.id] = entry.slot
             entries[game.id] = entry
+            if let preview = try? await store.preview(title: title, entry: entry) {
+                previews[game.id] = preview
+            }
         }
         resumeSlots = slots
         latestSaves = entries
+        latestSavePreviews = previews
     }
     private func export() {
         guard !exporting else { return }
         exporting = true
         Task {
             do { archive = SharedArchive(url: try await Task.detached(priority: .utility) { try DiskStore.exportSaves() }.value) }
-            catch { library.error = error.localizedDescription }
+            catch {
+                DiskStore.removeSaveExports()
+                library.error = error.localizedDescription
+            }
             exporting = false
+        }
+    }
+
+    private func handleWiFiDropFile(url: URL, fileName: String) async -> WiFiDropImportOutcome {
+        switch WiFiDropImportKind.classify(fileName: fileName) {
+        case .rom, .archive:
+            let beforeIDs = Set(library.games.map(\.id))
+            library.error = nil
+            library.notice = nil
+            await library.importFile(url, keys: false)
+            if let error = library.error {
+                library.error = nil
+                return WiFiDropImportOutcome(status: .failed, message: error)
+            }
+            if library.notice == "Import cancelled." {
+                return WiFiDropImportOutcome(status: .skipped, message: "Import cancelled.")
+            }
+            await refreshLatest()
+            if onlineBoxArtEnabled {
+                await fetchBoxArt(explicit: false)
+            }
+            let added = library.games.first { !beforeIDs.contains($0.id) }
+            let display = added.map { ConsoleCatalog.displayName($0.name) } ?? fileName
+            return WiFiDropImportOutcome(status: .imported, message: "Added \(display) to your library.")
+
+        case .skin:
+            do {
+                let skin = try await ImportedSkinStore.shared.importFile(url)
+                skinRevision += 1
+                library.notice = "Imported \(skin.name). Select it in Skins for \(skin.system.shortTitle)."
+                return WiFiDropImportOutcome(status: .imported,
+                    message: "Imported skin “\(skin.name)” for \(skin.system.shortTitle).")
+            } catch {
+                return WiFiDropImportOutcome(status: .failed, message: error.localizedDescription)
+            }
+
+        case .saveState:
+            do {
+                let header = try WiFiDropSaveMatcher.readSnapshotHeader(at: url)
+                guard let game = WiFiDropSaveMatcher.matchSnapshotGame(header: header, games: library.games) else {
+                    return WiFiDropImportOutcome(status: .failed,
+                        message: "No matching game in your library for this save snapshot.")
+                }
+                _ = try await store.importSnapshot(from: url, title: header.titleID, core: header.core)
+                saveRevision += 1
+                await refreshLatest()
+                return WiFiDropImportOutcome(status: .imported,
+                    message: "Imported save snapshot for \(ConsoleCatalog.displayName(game.name)).")
+            } catch {
+                return WiFiDropImportOutcome(status: .failed, message: error.localizedDescription)
+            }
+
+        case .batterySave:
+            switch WiFiDropSaveMatcher.matchBatterySaveGame(fileName: fileName, games: library.games) {
+            case .matched(let game):
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try WiFiDropSaveMatcher.installBatterySave(from: url, for: game, coreDirectory: DiskStore.coreDirectory)
+                    }.value
+                    saveRevision += 1
+                    await refreshLatest()
+                    return WiFiDropImportOutcome(status: .imported,
+                        message: "Imported battery save for \(ConsoleCatalog.displayName(game.name)) (existing save backed up if present).")
+                } catch {
+                    return WiFiDropImportOutcome(status: .failed, message: error.localizedDescription)
+                }
+            case .notFound:
+                return WiFiDropImportOutcome(status: .failed,
+                    message: "No matching game found for “\(fileName)”. Match the save filename to the game title.")
+            case .ambiguous(let matches):
+                let names = matches.prefix(2).map { ConsoleCatalog.displayName($0.name) }.joined(separator: ", ")
+                return WiFiDropImportOutcome(status: .failed,
+                    message: "Multiple games match “\(fileName)” (\(names)). Use a more specific filename.")
+            }
+
+        case .unsupported:
+            let ext = URL(fileURLWithPath: fileName).pathExtension
+            let label = ext.isEmpty ? "file" : ".\(ext)"
+            return WiFiDropImportOutcome(status: .skipped, message: "Unsupported \(label) file skipped.")
         }
     }
 }
 struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
+    /// Called once the file is no longer needed. Never called after AirDrop is
+    /// chosen, because it can keep sending after the sheet has closed.
+    var onFinished: (() -> Void)?
+    final class Coordinator { var usedAirDrop = false }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let coordinator = context.coordinator
+        controller.completionWithItemsHandler = { activity, completed, _, _ in
+            if activity == .airDrop { coordinator.usedAirDrop = true }
+            // Backing out of one activity returns to the sheet, which still needs the file.
+            guard !coordinator.usedAirDrop, completed || activity == nil else { return }
+            onFinished?()
+        }
+        return controller
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

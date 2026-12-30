@@ -13,6 +13,7 @@
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
+#include "video_core/renderer_vulkan/triangle_fan.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -145,6 +146,7 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 void RasterizerVulkan::TickFrame() {
     scheduler.WaitWorker();
     res_cache.TickFrame();
+    pipeline_cache.WarmFrame();
 }
 
 void RasterizerVulkan::LoadDefaultDiskResources(
@@ -164,6 +166,8 @@ void RasterizerVulkan::LoadDefaultDiskResources(
     pipeline_cache.SetAccurateMul(accurate_mul);
     pipeline_cache.LoadCache(stop_loading, callback);
     pipeline_cache.WaitShaderResources();
+    // Start the first likely pipeline after the mandatory load barrier.
+    pipeline_cache.WarmFrame(true);
 
     if (callback) {
         callback(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
@@ -443,13 +447,14 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
         }
     }
 
-    pipeline_info.state.rasterization.topology.Assign(regs.pipeline.triangle_topology);
-    if (regs.pipeline.triangle_topology == TriangleTopology::Fan &&
-        !instance.IsTriangleFanSupported()) {
-        LOG_DEBUG(Render_Vulkan,
-                  "Skipping accelerated draw with unsupported triangle fan topology");
+    // Metal has no triangle fans. Draw them as lists to keep the hardware vertex shader.
+    fan_as_list = regs.pipeline.triangle_topology == TriangleTopology::Fan &&
+                  !instance.IsTriangleFanSupported();
+    if (fan_as_list && !TriangleFan::CanConvert(regs.pipeline.num_vertices)) {
         return false;
     }
+    pipeline_info.state.rasterization.topology.Assign(
+        fan_as_list ? TriangleTopology::List : regs.pipeline.triangle_topology.Value());
 
     // Vertex data setup might involve scheduler flushes so perform it
     // early to avoid invalidating our state in the middle of the draw.
@@ -471,7 +476,9 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
 }
 
 bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
-    if (is_indexed) {
+    if (fan_as_list) {
+        SetupFanIndexArray(is_indexed);
+    } else if (is_indexed) {
         SetupIndexArray();
     }
 
@@ -482,11 +489,13 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
     }
 
     const DrawParams params = {
-        .vertex_count = regs.pipeline.num_vertices,
-        .vertex_offset = -static_cast<s32>(vertex_info.vs_input_index_min),
+        .vertex_count = fan_as_list ? TriangleFan::ListIndexCount(regs.pipeline.num_vertices)
+                                    : regs.pipeline.num_vertices,
+        // Unindexed draws already start at the first uploaded vertex.
+        .vertex_offset = is_indexed ? -static_cast<s32>(vertex_info.vs_input_index_min) : 0,
         .binding_count = pipeline_info.state.vertex_layout.binding_count,
         .bindings = binding_offsets,
-        .is_indexed = is_indexed,
+        .is_indexed = is_indexed || fan_as_list,
     };
 
     scheduler.Record([this, params](vk::CommandBuffer cmdbuf) {
@@ -531,6 +540,43 @@ void RasterizerVulkan::SetupIndexArray() {
         [this, index_offset = index_offset, index_type = index_type](vk::CommandBuffer cmdbuf) {
             cmdbuf.bindIndexBuffer(stream_buffer.Handle(), index_offset, index_type);
         });
+}
+
+void RasterizerVulkan::SetupFanIndexArray(bool is_indexed) {
+    const u32 num_vertices = regs.pipeline.num_vertices;
+    const u32 max_index = is_indexed ? vertex_info.vs_input_index_max : num_vertices - 1;
+    const bool wide = TriangleFan::NeedsWideIndices(max_index);
+    const u32 index_size = wide ? sizeof(u32) : sizeof(u16);
+    const u32 index_buffer_size = TriangleFan::ListIndexCount(num_vertices) * index_size;
+
+    auto [index_ptr, index_offset, _] = stream_buffer.Map(index_buffer_size, index_size);
+    const auto write = [&, out = index_ptr](auto&& source) {
+        if (wide) {
+            TriangleFan::WriteList(reinterpret_cast<u32*>(out), num_vertices, source);
+        } else {
+            TriangleFan::WriteList(reinterpret_cast<u16*>(out), num_vertices, source);
+        }
+    };
+    if (is_indexed) {
+        const u8* index_data =
+            memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                      regs.pipeline.index_array.offset);
+        if (regs.pipeline.index_array.format == 0) {
+            write([index_data](u32 i) { return index_data[i]; });
+        } else {
+            const u16* index_data_u16 = reinterpret_cast<const u16*>(index_data);
+            write([index_data_u16](u32 i) { return index_data_u16[i]; });
+        }
+    } else {
+        write([](u32 i) { return i; });
+    }
+    stream_buffer.Commit(index_buffer_size);
+
+    scheduler.Record([this, index_offset = index_offset,
+                      index_type = wide ? vk::IndexType::eUint32
+                                        : vk::IndexType::eUint16](vk::CommandBuffer cmdbuf) {
+        cmdbuf.bindIndexBuffer(stream_buffer.Handle(), index_offset, index_type);
+    });
 }
 
 void RasterizerVulkan::DrawTriangles() {
